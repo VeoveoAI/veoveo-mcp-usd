@@ -18,9 +18,9 @@ veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc
 veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
 # The Rust SDK for Veoveo MCP servers: the contract feature for declarations, the server
 # feature for hosting, registration and the forwarded identity.
-veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "109da8467bfaf79fea9094bbb57e191fe43e9737", default-features = false }
+veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "2ae51d84ae066f0de12f285aa662da9c15b79e4f", default-features = false }
 # Artifact's client, which stores a render's PNG. It pins this SDK revision, so the two move together.
-veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "b002c16bbfa1022ae3d1013f379a348f70ef39bc", default-features = false }
+veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "71f6b56885a9082b7b4ff1dc71d07b82b2554fd8", default-features = false }
 
 # The App's look and its gallery.
 veoveo-hub-ui = { git = "https://github.com/VeoveoAI/veoveo-hub-ui", rev = "3000d65eccdbcdf23feb94acff9264b6df7b20c2" }
