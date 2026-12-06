@@ -185,7 +185,8 @@ fn revision_of(response: &reqwest::Response) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The Hub, for one caller at one profile.
+/// The Hub, for one caller. Their profile names the repositories they list; a file's URL is
+/// the same for every reader.
 #[derive(Clone)]
 pub struct Reader {
     pub hub: Hub,
@@ -217,9 +218,10 @@ impl Hub {
         url
     }
 
+    /// `GET /lore/repositories/{id}/files/{branch}/{path}`: a file's URL, the same for every
+    /// reader, whose bearer's audience names their profile.
     fn files_route<'a>(
         &self,
-        profile: &'a HubProfileId,
         repository: &'a RepositoryId,
         branch: &'a BranchName,
         path: impl IntoIterator<Item = &'a str>,
@@ -227,7 +229,6 @@ impl Hub {
         self.route(
             [
                 "lore",
-                profile.as_str(),
                 "repositories",
                 repository.as_str(),
                 "files",
@@ -278,12 +279,9 @@ impl Reader {
         branch: &BranchName,
         folder: &[&str],
     ) -> Result<Listing, HubError> {
-        let url = self.hub.files_route(
-            &self.profile,
-            repository,
-            branch,
-            folder.iter().copied().chain([""]),
-        );
+        let url = self
+            .hub
+            .files_route(repository, branch, folder.iter().copied().chain([""]));
         let response = self.get(url, LISTING_TIMEOUT).await?;
         let revision = revision_of(&response);
         let body = response.bytes().await?;
@@ -293,8 +291,8 @@ impl Reader {
         })
     }
 
-    /// `GET /lore/{profile}/repositories/{id}/tree/{branch}`: everything on the branch's tip, by
-    /// one read.
+    /// `GET /lore/repositories/{id}/tree/{branch}`: everything on the branch's tip, by one
+    /// read.
     pub async fn tree(
         &self,
         repository: &RepositoryId,
@@ -302,7 +300,6 @@ impl Reader {
     ) -> Result<Tree, HubError> {
         let url = self.hub.route([
             "lore",
-            self.profile.as_str(),
             "repositories",
             repository.as_str(),
             "tree",
@@ -325,9 +322,7 @@ impl Reader {
         branch: &BranchName,
         path: &str,
     ) -> Result<Probe, HubError> {
-        let url = self
-            .hub
-            .files_route(&self.profile, repository, branch, path.split('/'));
+        let url = self.hub.files_route(repository, branch, path.split('/'));
         let bearer = self.client.hub_bearer().await?;
         let response = read(|| {
             self.hub
@@ -367,9 +362,7 @@ impl Reader {
         branch: &BranchName,
         path: &str,
     ) -> Result<File, HubError> {
-        let url = self
-            .hub
-            .files_route(&self.profile, repository, branch, path.split('/'));
+        let url = self.hub.files_route(repository, branch, path.split('/'));
         let bearer = self.client.hub_bearer().await?;
         let response = read(|| {
             self.hub
@@ -421,14 +414,13 @@ mod tests {
     #[test]
     fn each_segment_is_encoded_once_at_the_issuers_origin() {
         let url = hub().files_route(
-            &HubProfileId::parse("default").unwrap(),
             &RepositoryId::parse("r1").unwrap(),
             &BranchName::parse("feature/x").unwrap(),
             "a b/c#d.usd".split('/'),
         );
         assert_eq!(
             url.as_str(),
-            "https://hub.example/lore/default/repositories/r1/files/feature%2Fx/a%20b/c%23d.usd"
+            "https://hub.example/lore/repositories/r1/files/feature%2Fx/a%20b/c%23d.usd"
         );
     }
 
