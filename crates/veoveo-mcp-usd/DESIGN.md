@@ -78,9 +78,9 @@ lives in its Task and its Artifact.
 ### Reading A Stage
 
 `hub` calls the Hub's routes with `hub_bearer`, as the tool's caller or the Task's owner:
-`GET /lore/{profile}/repositories`, and
+`GET /lore/repositories`,
 [`GET /lore/repositories/{id}/files/{branch}/{path}`](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md#files-from-lore)
-and `GET /lore/repositories/{id}/tree/{branch}`, a file's and a branch's URLs that are the same for every reader, since the
+and `GET /lore/repositories/{id}/tree/{branch}`. No Lore URL names a profile: it is the same for every reader, and the
 bearer's audience names the reader's profile.
 The Hub decides each call. A refusal reaches the agent with its status and problem detail, and the server keeps no copy of
 what it read.

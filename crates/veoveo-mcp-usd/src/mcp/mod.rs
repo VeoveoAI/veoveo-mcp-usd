@@ -12,9 +12,7 @@ use veoveo_hub_sdk::{
     apps::{AppHtml, AppUri, UiVisibility},
     calls::ToolCall,
     definition::Product,
-    hosting::{
-        AppBuilder, ClientContext, DomainServer, RoutePolicy, Routes, ToolError, hub_identity,
-    },
+    hosting::{AppBuilder, ClientContext, DomainServer, RoutePolicy, Routes, ToolError},
     server_contract::McpServerSetup,
 };
 use veoveo_mcp_artifact::contract::ArtifactPermission;
@@ -92,11 +90,9 @@ impl UsdMcp {
     }
 
     fn reader(&self, context: &RequestContext<RoleServer>) -> Result<Reader, McpError> {
-        let identity = hub_identity(context)?;
         Ok(Reader {
             hub: self.hub.clone(),
             client: context.client()?,
-            profile: identity.profile,
         })
     }
 

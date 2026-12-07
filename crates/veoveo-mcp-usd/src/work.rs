@@ -13,7 +13,6 @@ use serde_json::{Map, json};
 use tokio_util::sync::CancellationToken;
 use usd_bevy::instance::UsdInstanceOverrides;
 use veoveo_hub_sdk::{
-    HubProfileId,
     definition::Product,
     durable_tasks::{TaskContext, TaskStop, TaskWorkError, TaskWorker, mcp_task_completion},
     hosting::task_result,
@@ -124,8 +123,6 @@ async fn render_and_store(
     let reader = Reader {
         hub: render.hub.clone(),
         client: ctx.client()?,
-        profile: HubProfileId::parse(task.owner.surface.as_str())
-            .map_err(|error| anyhow!("the Task names no Hub profile: {error}"))?,
     };
     ctx.update(TaskTransition::Running {
         message: "Reading the stage.".into(),

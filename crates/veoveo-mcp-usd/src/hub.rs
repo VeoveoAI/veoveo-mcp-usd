@@ -9,10 +9,7 @@ use reqwest::{
     header::{ACCEPT, ETAG, RANGE},
 };
 use serde::Deserialize;
-use veoveo_hub_sdk::{
-    HubProfileId,
-    client::{CallError, HubClient},
-};
+use veoveo_hub_sdk::client::{CallError, HubClient};
 
 use crate::contract::{BranchName, RepositoryId};
 
@@ -185,13 +182,12 @@ fn revision_of(response: &reqwest::Response) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The Hub, for one caller. Their profile names the repositories they list; a file's URL is
-/// the same for every reader.
+/// The Hub, for one caller. Its Lore URLs are the same for every reader: the bearer's
+/// audience names the caller's profile.
 #[derive(Clone)]
 pub struct Reader {
     pub hub: Hub,
     pub client: HubClient,
-    pub profile: HubProfileId,
 }
 
 impl Hub {
@@ -262,11 +258,9 @@ impl Reader {
         })
     }
 
-    /// `GET /lore/{profile}/repositories`: the repositories the caller holds a grant on.
+    /// `GET /lore/repositories`: the repositories the caller holds a grant on.
     pub async fn repositories(&self) -> Result<Vec<Repository>, HubError> {
-        let url = self
-            .hub
-            .route(["lore", self.profile.as_str(), "repositories"]);
+        let url = self.hub.route(["lore", "repositories"]);
         let response = self.get(url, LISTING_TIMEOUT).await?;
         let body = response.bytes().await?;
         Ok(serde_json::from_slice::<Repositories>(&body)?.repositories)
