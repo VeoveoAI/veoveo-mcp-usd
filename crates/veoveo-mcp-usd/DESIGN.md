@@ -183,8 +183,6 @@ A variant switches on the loaded stage, and the browser cannot read a file while
 source under that selection to learn which files it names and lacks, reads them from the origin by their relative paths, and repeats until
 nothing it can read is missing, as `stage::gather` does for a render. The stage then takes the files and the selection together, and shows without
 a file that could not be read. A stage with nothing to read switches in place. A package holds all it may name, so a stage in one skips this.
-What the viewer measured, and a hidden tab, are in the
-[record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-05-usd-server-and-viewer.md).
 
 ## Skills
 
