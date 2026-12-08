@@ -61,11 +61,6 @@ The server answers these questions for a caller:
 - What does this stage hold: its layers, its time range, its cameras, its variants and payloads?
 - What does this stage look like at this time, from this camera, with these variants?
 
-A Lore USDZ picture shares its immutable content address across origins only
-after composition verifies that no external file contributed. Its proof is
-shared by content and reuse still requires the caller to read the package at
-the selected location.
-
 | Surface | Name | Permission | Result |
 |---|---|---|---|
 | Tool | `list_scenes` | `usd.stages.read` | `SceneListing`: without a `repository`, the repositories the caller can read, or with `all`, every repository's scenes; with one, its scenes on `branch`, `main` by default, each with the path that opens it |
@@ -147,6 +142,11 @@ the factory's disk, by the stage's content address. For a layered stage, the key
 includes repository, stage path and exact revision, which determine its relative
 composition. A package is eligible for content-only reuse when all contributing bytes
 are in the package. A package that needs external contributors has no gallery picture.
+A Lore USDZ picture shares its immutable content address across origins only
+after composition verifies that no external file contributed. Its proof is
+shared by content and reuse still requires the caller to read the package at
+the selected location.
+
 Calls for one stage wait for one draw. Four stages draw at once, each with
 a 180-second child-process limit. A composition that the renderer determined has no
 visible geometry is recorded for an hour. A transient read or render error can be

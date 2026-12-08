@@ -778,6 +778,7 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::StagePath;
 
     #[tokio::test]
     async fn kept_picture_requires_every_current_contributing_read() {
