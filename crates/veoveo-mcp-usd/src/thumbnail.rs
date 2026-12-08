@@ -81,12 +81,23 @@ impl Thumbnails {
         reader: &Reader,
         request: &ThumbnailRequest,
     ) -> Result<StageThumbnail, HubError> {
+        let ReadyThumbnail {
+            media_type, data, ..
+        } = self.preview(reader, request).await?;
+        Ok(StageThumbnail { media_type, data })
+    }
+
+    pub async fn preview(
+        &self,
+        reader: &Reader,
+        request: &ThumbnailRequest,
+    ) -> Result<ReadyThumbnail, HubError> {
         let started = Instant::now();
         let probe = reader
             .probe(&request.repository, &request.branch, request.path.as_str())
             .await?;
         let Ok(branch) = frozen_source(&probe) else {
-            return Ok(StageThumbnail::default());
+            return Ok(empty(ThumbnailStatus::Error));
         };
         let key = key(&request.repository, &probe, request.path.as_str());
         if let Some(found) = self.picture(reader, request, &probe, &branch).await {
@@ -95,7 +106,7 @@ impl Thumbnails {
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "usd thumbnail"
             );
-            return Ok(found);
+            return Ok(ready_picture(found));
         }
         let queued = Instant::now();
         let turn = self.turn(&key);
@@ -106,18 +117,18 @@ impl Thumbnails {
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "usd thumbnail"
             );
-            return Ok(found);
+            return Ok(ready_picture(found));
         }
-        if self.failed_lately(&key).await.is_some() {
+        if let Some(reason) = self.failed_lately(&key).await {
             tracing::info!(
                 outcome = "known_failure",
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "usd thumbnail"
             );
-            return Ok(StageThumbnail::default());
+            return Ok(unavailable_picture(reason));
         }
         let Ok(_permit) = self.permits.acquire().await else {
-            return Ok(StageThumbnail::default());
+            return Ok(empty(ThumbnailStatus::Error));
         };
         let reading = Instant::now();
         tracing::info!(
@@ -138,11 +149,11 @@ impl Thumbnails {
             // That the files could not be read now says nothing of the stage.
             Err(StageError::Hub(error)) => {
                 tracing::warn!(%error, outcome = "read_error", elapsed_ms = started.elapsed().as_millis() as u64, "usd thumbnail");
-                return Ok(StageThumbnail::default());
+                return Ok(empty(ThumbnailStatus::Error));
             }
             Err(error) => {
                 tracing::warn!(%error, outcome = "compose_error", elapsed_ms = started.elapsed().as_millis() as u64, "usd thumbnail");
-                return Ok(StageThumbnail::default());
+                return Ok(empty(ThumbnailStatus::Error));
             }
         };
         let gather_ms = reading.elapsed().as_millis() as u64;
@@ -154,7 +165,9 @@ impl Thumbnails {
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "usd thumbnail"
             );
-            return Ok(StageThumbnail::default());
+            return Ok(unavailable_picture(
+                ThumbnailUnavailable::MissingDependencies,
+            ));
         }
         if package(request.path.as_str()) && gathered.files.len() != 1 {
             tracing::info!(
@@ -163,7 +176,9 @@ impl Thumbnails {
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "usd thumbnail"
             );
-            return Ok(StageThumbnail::default());
+            return Ok(unavailable_picture(
+                ThumbnailUnavailable::PackageNeedsExternalFiles,
+            ));
         }
         match self.draw(reader, request, gathered, &probe, &key).await {
             Ok(draw_ms) => {
@@ -174,7 +189,10 @@ impl Thumbnails {
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "usd thumbnail"
                 );
-                Ok(self.kept(&key, request.size).await.unwrap_or_default())
+                Ok(self
+                    .kept(&key, request.size)
+                    .await
+                    .map_or_else(|| empty(ThumbnailStatus::Error), ready_picture))
             }
             Err(error) if error.is::<NoVisibleGeometry>() => {
                 let _ = tokio::fs::write(self.failed_path(&key), b"no_visible_geometry").await;
@@ -184,11 +202,11 @@ impl Thumbnails {
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "usd thumbnail"
                 );
-                Ok(StageThumbnail::default())
+                Ok(unavailable_picture(ThumbnailUnavailable::NoVisibleGeometry))
             }
             Err(error) => {
                 tracing::warn!(error = %format!("{error:#}"), outcome = "draw_error", gather_ms, elapsed_ms = started.elapsed().as_millis() as u64, "usd thumbnail");
-                Ok(StageThumbnail::default())
+                Ok(empty(ThumbnailStatus::Error))
             }
         }
     }
@@ -244,12 +262,7 @@ impl Thumbnails {
             .map(|(index, stage)| {
                 let cache = &cache;
                 async move {
-                    let request = ThumbnailRequest {
-                        repository: stage.repository,
-                        branch: stage.branch,
-                        path: stage.path,
-                        size,
-                    };
+                    let request = stage.thumbnail(size);
                     (index, self.ready_item(reader, cache, &request).await)
                 }
             })
@@ -328,20 +341,12 @@ impl Thumbnails {
             })
             .await;
         match picture {
-            Ok(Some(picture)) => ReadyThumbnail {
-                status: ThumbnailStatus::Ready,
-                reason: None,
-                media_type: picture.media_type,
-                data: picture.data,
-            },
+            Ok(Some(picture)) => ready_picture(picture),
             Err(_) => empty(ThumbnailStatus::Error),
             Ok(None) => {
                 let key = key(&request.repository, &probe, root);
                 if let Some(reason) = self.failed_lately(&key).await {
-                    ReadyThumbnail {
-                        reason: Some(reason),
-                        ..empty(ThumbnailStatus::Unavailable)
-                    }
+                    unavailable_picture(reason)
                 } else {
                     empty(ThumbnailStatus::Pending)
                 }
@@ -546,6 +551,21 @@ fn empty(status: ThumbnailStatus) -> ReadyThumbnail {
         reason: None,
         media_type: None,
         data: None,
+    }
+}
+
+fn ready_picture(picture: StageThumbnail) -> ReadyThumbnail {
+    ReadyThumbnail {
+        media_type: picture.media_type,
+        data: picture.data,
+        ..empty(ThumbnailStatus::Ready)
+    }
+}
+
+fn unavailable_picture(reason: ThumbnailUnavailable) -> ReadyThumbnail {
+    ReadyThumbnail {
+        reason: Some(reason),
+        ..empty(ThumbnailStatus::Unavailable)
     }
 }
 

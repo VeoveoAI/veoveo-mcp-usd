@@ -58,6 +58,7 @@ async fn tools_are_listed_with_their_permissions() {
             [
                 "inspect_stage",
                 "list_scenes",
+                "preview_thumbnail",
                 "render_stage",
                 "thumbnail",
                 "thumbnails"
@@ -76,7 +77,13 @@ async fn tools_are_listed_with_their_permissions() {
         names.sort_unstable();
         assert_eq!(
             names,
-            ["inspect_stage", "list_scenes", "thumbnail", "thumbnails"]
+            [
+                "inspect_stage",
+                "list_scenes",
+                "preview_thumbnail",
+                "thumbnail",
+                "thumbnails"
+            ]
         );
 
         // With nothing granted, nothing is admitted.
@@ -156,6 +163,9 @@ async fn the_app_lists_scenes_through_the_bridge_and_opens_them_with_a_link() {
             "list_scenes",
             "metadata_only: true",
             "thumbnails",
+            "preview_thumbnail",
+            "All USD layers",
+            "Related files",
             "ui/open-link",
             "\"view\", \"lore\"",
         ] {

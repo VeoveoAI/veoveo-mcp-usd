@@ -12,9 +12,9 @@ pub use ids::{BranchName, PrimPath, RepositoryId, StagePath, UsdIdError};
 pub use permissions::{UsdPermission, UsdScope};
 pub use resource::{UsdDocument, UsdResource, UsdResourceError};
 pub use stages::{
-    DEFAULT_BRANCH, InspectStageRequest, ListScenesRequest, MAX_LISTED, RENDERED_FORMAT,
-    ReadyThumbnail, RenderCamera, RenderStageRequest, RenderedStage, RepositorySummary,
-    STAGE_FORMAT, Scene, SceneListing, StageReport, StageThumbnail, StageThumbnails,
-    ThumbnailRequest, ThumbnailSize, ThumbnailStage, ThumbnailStatus, ThumbnailUnavailable,
-    ThumbnailsRequest, TypeCount, VariantChoice, VariantSetReport,
+    DEFAULT_BRANCH, InspectStageRequest, ListScenesRequest, MAX_LISTED, PreviewThumbnailRequest,
+    RENDERED_FORMAT, ReadyThumbnail, RenderCamera, RenderStageRequest, RenderedStage,
+    RepositorySummary, STAGE_FORMAT, Scene, SceneListing, StageReport, StageThumbnail,
+    StageThumbnails, ThumbnailRequest, ThumbnailSize, ThumbnailStage, ThumbnailStatus,
+    ThumbnailUnavailable, ThumbnailsRequest, TypeCount, VariantChoice, VariantSetReport,
 };

@@ -37,9 +37,15 @@ pub struct ListScenesRequest {
     /// How many scenes, at most 120.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// Return scene metadata without checking for kept pictures.
+    /// Return the browser's scene catalog without checking for kept pictures.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub metadata_only: bool,
+    /// Include supporting USD layers in the browser catalog.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_layers: bool,
+    /// Resolve a specific stage in `repository`, including supporting layers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<StagePath>,
 }
 
 /// A repository the caller can read.
@@ -67,6 +73,15 @@ pub struct Scene {
     /// Its small picture, when `all` or a page has one ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<StageThumbnail>,
+    /// The exact repository revision for a browser catalog item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// The browser found this file as a supporting layer of another scene.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layer: bool,
+    /// This repository's scene classification is still being checked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
 }
 
 /// What `list_scenes` answers: the repositories, or the scenes of one.
@@ -90,6 +105,9 @@ pub struct SceneListing {
     /// Asks for the next page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// A background scan is checking scene and layer identities for the browser.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
 }
 
 /// How large a thumbnail to draw.
@@ -138,6 +156,27 @@ pub struct ThumbnailStage {
     pub path: StagePath,
 }
 
+impl ThumbnailStage {
+    pub fn thumbnail(self, size: ThumbnailSize) -> ThumbnailRequest {
+        ThumbnailRequest {
+            repository: self.repository,
+            branch: self.branch,
+            path: self.path,
+            size,
+        }
+    }
+}
+
+/// The arguments of an app's single-stage preview with a typed draw outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = UsdProvider, output = ReadyThumbnail, name = "preview_thumbnail")]
+pub struct PreviewThumbnailRequest {
+    pub stage: ThumbnailStage,
+    #[serde(default)]
+    pub size: ThumbnailSize,
+}
+
 /// The arguments of the cache-only `thumbnails` tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -168,11 +207,14 @@ pub enum ThumbnailStatus {
 #[serde(rename_all = "snake_case")]
 pub enum ThumbnailUnavailable {
     NoVisibleGeometry,
+    MissingDependencies,
+    PackageNeedsExternalFiles,
     RenderFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(veoveo_hub_sdk::SingleOutput)]
 pub struct ReadyThumbnail {
     pub status: ThumbnailStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]

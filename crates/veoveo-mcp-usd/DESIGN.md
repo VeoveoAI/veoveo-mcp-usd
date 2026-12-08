@@ -42,7 +42,7 @@ port         8806
 
 | Standard or protocol | Implemented profile |
 |---|---|
-| [Model Context Protocol](https://modelcontextprotocol.io/specification/) | Version `2026-07-28`, JSON-RPC 2.0 over Streamable HTTP, under the hosted MCP contract `https://veoveo.ai/contracts/hosted-mcp` that `veoveo-hub-sdk` fb79f3f implements over rmcp 3.11.0. The server exposes five tools, one of them a Task, one App, the documents and contract resources, typed structured content and one skill. |
+| [Model Context Protocol](https://modelcontextprotocol.io/specification/) | Version `2026-07-28`, JSON-RPC 2.0 over Streamable HTTP, under the hosted MCP contract `https://veoveo.ai/contracts/hosted-mcp` that `veoveo-hub-sdk` fb79f3f implements over rmcp 3.11.0. The server exposes six tools, one of them a Task, one App, the documents and contract resources, typed structured content and one skill. |
 | [MCP Tasks extension](https://github.com/modelcontextprotocol/ext-tasks) | `render_stage` runs as a durable Task in core's Task runtime, through the SDK's adapter. |
 | [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) `2026-01-26` | `ui://usd/scenes`, in the host's ordinary frame, through the bridge. |
 | [MCP Skills extension](https://github.com/modelcontextprotocol/ext-skills) `io.modelcontextprotocol/skills`, SEP-2640, and the [Agent Skills](https://agentskills.io/specification) format | The skills under `skills/`, embedded at build time and served at `skill://usd/{name}/{path}` through the SDK; see [Skills](#skills) |
@@ -68,6 +68,7 @@ The server answers these questions for a caller:
 | Task tool | `render_stage` | `usd.stages.render` | `Product<RenderedStage>`, whose `resultUri` is the PNG's `artifact://artifacts/{id}` |
 | Tool, for Apps and servers | `thumbnail` | `usd.stages.read` | `StageThumbnail`: a JPEG of a stage in base64, `small`, 480 pixels wide, or `large`, 1280, or none when it cannot be drawn |
 | Tool, for Apps | `thumbnails` | `usd.stages.read` | `StageThumbnails`: the readiness of up to 24 stages in request order, with a JPEG for each authorized cache hit that fits the response |
+| Tool, for Apps | `preview_thumbnail` | `usd.stages.read` | A single draw result with a picture or a specific unavailable or retryable state |
 | App | `ui://usd/scenes` | `usd.stages.read` | The scene browser |
 | Public route | `/usd/viewer/` | None; it holds only the viewer's published files | The viewer, for `usd`, `usda`, `usdc` and `usdz` |
 | Resource | `usd://docs`, `usd://docs/{doc_id}`, `usd://contract` | `usd.stages.read` | The embedded documents and the contract declaration |
@@ -159,9 +160,37 @@ for stages as their cards come into view. This tool checks cached pictures with
 bounded concurrent Lore probes and coalesces duplicate probes within the caller's
 request, keyed by repository, branch or frozen revision, and path. A batch returns
 `ready` with picture bytes, `pending` for a picture that can be requested with
-`thumbnail`, `unavailable` for a recorded draw outcome, or `error` for a read that
+`preview_thumbnail`, `unavailable` for a recorded draw outcome, or `error` for a read that
 could not be verified. The bridge's picture budget bounds each batch. Structured
 server diagnostics measure listing, readiness and actual draws separately.
+The single preview draw reports missing dependencies and geometry-free stages
+when the renderer or composition establishes them. The ordinary `thumbnail`
+tool retains its original picture-or-empty result.
+
+The browser's catalog identifies composed roots and standalone stages. It
+reads the repository's authored SimReady root declarations and walks local
+sublayers, references and payloads, including authored entries in unselected
+variants. It reads composition metadata from stage layers at the repository's
+exact revision. The scan is bounded by time, file count and size. A layer with
+unproven ownership remains available as a scene. Declared roots and folders
+with clear root stages can stand on their own even when other scenes use them.
+Metadata listing does not wait for a scan. The browser can silently refresh
+while it progresses. An authorized request starts a bounded background scan,
+and a later request resumes missing reads from the evidence already verified
+at that revision. A transient read failure does not establish layer ownership.
+`include_layers` exposes the full set of USD files, with known supporting
+layers identified and eligible for their own previews. The card names its
+source directory alongside its size. The ordinary tool listing keeps the
+existing folder and stage selection rules unless the caller opts into the
+browser's catalog.
+
+An exact `path` with `repository` resolves a stage at any revision outside
+pagination. Browser results carry the listed revision. The preview address
+uses that revision, repository ID and exact path so the same source opens
+after a reload or from a shared link. The viewer opens that source, and
+Related files opens the Repo Files gallery at the same repository revision
+and containing folder.
+
 The [shared gallery](https://github.com/VeoveoAI/veoveo-hub-ui) provides the interface,
 and `assets/scenes.js` adapts the USD tools. Open uses `ui/open-link` to
 `/view/lore/{repository}/{branch}/{path}`.

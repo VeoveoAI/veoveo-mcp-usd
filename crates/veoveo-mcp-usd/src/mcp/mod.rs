@@ -22,10 +22,10 @@ use veoveo_mcp_artifact::contract::ArtifactPermission;
 
 use crate::{
     contract::{
-        BranchName, DEFAULT_BRANCH, InspectStageRequest, ListScenesRequest, RenderStageRequest,
-        RenderedStage, RepositorySummary, Scene, SceneListing, StagePath, StageReport,
-        StageThumbnail, StageThumbnails, ThumbnailRequest, ThumbnailSize, ThumbnailsRequest,
-        UsdPermission,
+        BranchName, DEFAULT_BRANCH, InspectStageRequest, ListScenesRequest,
+        PreviewThumbnailRequest, ReadyThumbnail, RenderStageRequest, RenderedStage,
+        RepositorySummary, Scene, SceneListing, StagePath, StageReport, StageThumbnail,
+        StageThumbnails, ThumbnailRequest, ThumbnailSize, ThumbnailsRequest, UsdPermission,
     },
     hub::{Hub, HubError, Reader},
     stage::{self, Scope, StageError},
@@ -109,14 +109,21 @@ impl UsdMcp {
     ) -> Result<SceneListing, ToolError> {
         let started = Instant::now();
         let reader = self.reader(&context)?;
+        if request.path.is_some() && request.repository.is_none() {
+            return Err(ToolError::Rejected(
+                "a stage path needs a repository".into(),
+            ));
+        }
+        let browser_catalog =
+            request.metadata_only || request.include_layers || request.path.is_some();
         let branch = match request.branch {
             Some(branch) => branch,
             None => BranchName::parse(DEFAULT_BRANCH).expect("the default branch's name"),
         };
         let limit = request.limit.unwrap_or(PAGE).clamp(1, MOST_ON_A_PAGE) as usize;
-        let offset = match request.cursor.as_deref() {
-            None => 0,
-            Some(cursor) => cursor
+        let offset = match (request.path.is_some(), request.cursor.as_deref()) {
+            (true, _) | (_, None) => 0,
+            (false, Some(cursor)) => cursor
                 .parse()
                 .map_err(|_| ToolError::Rejected("not a page of this listing".to_owned()))?,
         };
@@ -138,7 +145,23 @@ impl UsdMcp {
                     .at_tip(&reader, &repository, &branch)
                     .await
                     .map_err(|error| refused("listing the repository's scenes", error))?;
-                (Some(repository), vec![(None, scenes)])
+                let owner = if request.path.is_some() {
+                    let name = reader
+                        .repositories()
+                        .await
+                        .map_err(|error| refused("listing your repositories", error))?
+                        .into_iter()
+                        .find(|item| item.id == repository)
+                        .map(|item| item.name)
+                        .unwrap_or_else(|| repository.to_string());
+                    Some(RepositorySummary {
+                        id: repository.clone(),
+                        name,
+                    })
+                } else {
+                    None
+                };
+                (Some(repository), vec![(owner, scenes)])
             }
             None => {
                 let mut repositories = reader
@@ -160,26 +183,68 @@ impl UsdMcp {
                         scenes: vec![],
                         total: None,
                         next: None,
+                        indexing: false,
                     });
                 }
                 (None, self.all_scenes(&reader, &branch, repositories).await)
             }
         };
-        let matching: Vec<_> = gathered
-            .iter()
-            .flat_map(|(owner, scenes)| {
-                scenes
-                    .scenes
-                    .iter()
-                    .filter(|scene| holds(&scene.name))
-                    .map(move |scene| (owner, scenes, scene))
-            })
-            .collect();
+        let projections = browser_catalog.then(|| {
+            gathered
+                .iter()
+                .map(|(owner, held)| {
+                    let source = owner
+                        .as_ref()
+                        .map(|owner| &owner.id)
+                        .or(repository.as_ref());
+                    source.map(|source| held.catalog(&reader, source, request.path.is_none()))
+                })
+                .collect::<Vec<_>>()
+        });
+        let indexing = projections
+            .as_ref()
+            .is_some_and(|pages| pages.iter().flatten().any(|page| page.indexing));
+        let matching: Vec<_> = if let Some(projections) = &projections {
+            let exact = request.path.as_ref();
+            let include_layers = request.include_layers;
+            let holds = &holds;
+            gathered
+                .iter()
+                .zip(projections)
+                .flat_map(|((owner, held), page)| {
+                    page.iter().flat_map(move |page| {
+                        page.items
+                            .iter()
+                            .filter(move |entry| {
+                                if let Some(path) = exact {
+                                    return entry.found.path == path.as_str();
+                                }
+                                (include_layers || !entry.layer)
+                                    && (holds(&entry.found.name) || holds(&entry.found.path))
+                            })
+                            .map(move |entry| {
+                                (owner, held, &entry.found, entry.layer, page.indexing)
+                            })
+                    })
+                })
+                .collect()
+                .await
+        } else {
+            gathered
+                .iter()
+                .flat_map(|(owner, held)| {
+                    held.scenes
+                        .iter()
+                        .filter(|scene| holds(&scene.name))
+                        .map(move |scene| (owner, held, scene, false, false))
+                })
+                .collect()
+        };
         let total = matching.len();
         let page: Vec<_> = matching.into_iter().skip(offset).take(limit).collect();
         let mut left = MOST_PAGE_BYTES;
         let mut scenes = Vec::with_capacity(page.len());
-        for (owner, _held, scene) in page {
+        for (owner, held, scene, layer, indexing) in page {
             let Ok(path) = StagePath::parse(scene.path.as_str()) else {
                 continue;
             };
@@ -187,6 +252,16 @@ impl UsdMcp {
                 .as_ref()
                 .map(|owner| &owner.id)
                 .or(repository.as_ref());
+            if request.path.is_some()
+                && let Some(repository) = source_repository
+            {
+                let frozen =
+                    stage::frozen_branch(held.revision.as_deref()).map_err(stage_refused)?;
+                reader
+                    .probe(repository, &frozen, path.as_str())
+                    .await
+                    .map_err(|error| refused("reading the stage", error))?;
+            }
             let picture = match (request.metadata_only, source_repository) {
                 (false, Some(repository)) => {
                     self.thumbnails
@@ -215,6 +290,13 @@ impl UsdMcp {
                 size: scene.size,
                 repository: owner.clone(),
                 picture,
+                revision: if browser_catalog {
+                    held.revision.clone()
+                } else {
+                    None
+                },
+                layer,
+                indexing,
             });
         }
         let end = offset.saturating_add(limit);
@@ -233,6 +315,7 @@ impl UsdMcp {
             scenes,
             total: Some(total as u64),
             next: (end < total).then(|| end.to_string()),
+            indexing,
         })
     }
 
@@ -340,6 +423,18 @@ impl UsdMcp {
         })
     }
 
+    async fn preview_thumbnail(
+        &self,
+        request: PreviewThumbnailRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadyThumbnail, ToolError> {
+        let reader = self.reader(&context)?;
+        self.thumbnails
+            .preview(&reader, &request.stage.thumbnail(request.size))
+            .await
+            .map_err(|error| refused("reading the stage", error))
+    }
+
     async fn render_stage(
         &self,
         _: RenderStageRequest,
@@ -375,7 +470,7 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
         .public_route(VIEWER_ROUTE, 1, VIEWER_REQUESTS_PER_MINUTE)
         .viewer(&VIEWER_EXTENSIONS, VIEWER_ROUTE)
         .tool::<ListScenesRequest, _, _>(
-            "List the Lore repositories you can read or, given a `repository`, its scenes on a branch, at any depth: each folder with exactly one stage in it or a stage named for it, and any other stage. `all` lists every repository's scenes. Pages of at most 120, with `search` on their names. `metadata_only` skips picture checks.",
+            "List the Lore repositories you can read or their USD scenes. `all` lists scenes across repositories. `metadata_only` returns the browser catalog without checking pictures, and `include_layers` also shows supporting layers. Use a repository and exact `path` to resolve one stage outside pagination.",
             policy(UsdPermission::StagesRead),
             |domain, request, context| async move { domain.list_scenes(request, context).await },
         )
@@ -395,9 +490,14 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
             |domain, request, context| async move { domain.thumbnail(request, context).await },
         )
         .tool::<ThumbnailsRequest, _, _>(
-            "Check the readiness of pictures for up to 24 stages. Returns one result per stage in the same order. A pending result can be requested from thumbnail.",
+            "Check the readiness of pictures for up to 24 stages. Returns one result per stage in the same order. A pending result can be requested from preview_thumbnail.",
             policy(UsdPermission::StagesRead),
             |domain, request, context| async move { domain.thumbnails(request, context).await },
+        )
+        .tool::<PreviewThumbnailRequest, _, _>(
+            "Draw a preview of one USD stage and report its availability.",
+            policy(UsdPermission::StagesRead),
+            |domain, request, context| async move { domain.preview_thumbnail(request, context).await },
         )
         .app(
             AppBuilder::new(app(), APP_NAME)
@@ -407,7 +507,7 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
                 .reader(|domain: UsdMcp, _| async move { Ok(domain.app.clone()) }),
         )
         .app_tools(&app(), &[ListScenesRequest::TOOL], &[UiVisibility::Model, UiVisibility::App])
-        .app_tools(&app(), &[ThumbnailRequest::TOOL, ThumbnailsRequest::TOOL], &[UiVisibility::App])
+        .app_tools(&app(), &[ThumbnailRequest::TOOL, ThumbnailsRequest::TOOL, PreviewThumbnailRequest::TOOL], &[UiVisibility::App])
         .build()
 });
 
