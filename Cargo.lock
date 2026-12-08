@@ -8017,7 +8017,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-ui"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-ui?rev=3000d65eccdbcdf23feb94acff9264b6df7b20c2#3000d65eccdbcdf23feb94acff9264b6df7b20c2"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-ui?rev=ac983d78444d6c453b0fdc87bd9f66b146c8bf3f#ac983d78444d6c453b0fdc87bd9f66b146c8bf3f"
 
 [[package]]
 name = "veoveo-macros"
