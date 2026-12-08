@@ -40,6 +40,8 @@ type Edges = BTreeMap<String, BTreeSet<String>>;
 pub(super) struct Evidence {
     edges: Edges,
     declarations: BTreeMap<String, Vec<String>>,
+    retry_declarations: HashSet<String>,
+    retry_edges: HashSet<String>,
 }
 
 impl Evidence {
@@ -102,6 +104,7 @@ pub(super) async fn catalog(
             entries,
             deadline,
             &mut evidence.declarations,
+            &mut evidence.retry_declarations,
         )
         .await;
         roots.extend(
@@ -130,7 +133,7 @@ pub(super) async fn catalog(
             &files,
             queue,
             deadline,
-            &mut evidence.edges,
+            &mut evidence,
         )
         .await;
     }
@@ -187,37 +190,40 @@ async fn read_declarations(
     entries: &[TreeEntry],
     deadline: Instant,
     declarations: &mut BTreeMap<String, Vec<String>>,
+    retried: &mut HashSet<String>,
 ) -> bool {
-    let results: Vec<_> = stream::iter(
-        entries
-            .iter()
-            .filter(|entry| {
-                entry.kind == EntryKind::File
-                    && entry.size.is_some_and(|size| size <= MANIFEST_BYTES)
-                    && is_root_declaration(&entry.path)
-            })
-            .take(SCAN_FILES)
-            .filter(|entry| !declarations.contains_key(&entry.path)),
-    )
-    .map(|entry| async move {
-        let result = timeout_at(
-            (Instant::now() + READ_TIME).min(deadline),
-            reader.bounded_file(repository, branch, &entry.path, MANIFEST_BYTES as usize),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|file| roots_from_declaration(&entry.path, &file.bytes).unwrap_or_default());
-        (&entry.path, result)
-    })
-    .buffer_unordered(SCAN_CONCURRENCY)
-    .collect()
-    .await;
-    let mut incomplete = false;
+    let mut waiting: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry.kind == EntryKind::File
+                && entry.size.is_some_and(|size| size <= MANIFEST_BYTES)
+                && is_root_declaration(&entry.path)
+                && !declarations.contains_key(&entry.path)
+        })
+        .collect();
+    waiting.sort_by_key(|entry| retried.contains(&entry.path));
+    let mut incomplete = waiting.len() > SCAN_FILES;
+    let results: Vec<_> = stream::iter(waiting.into_iter().take(SCAN_FILES))
+        .map(|entry| async move {
+            let result = timeout_at(
+                (Instant::now() + READ_TIME).min(deadline),
+                reader.bounded_file(repository, branch, &entry.path, MANIFEST_BYTES as usize),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|file| roots_from_declaration(&entry.path, &file.bytes).unwrap_or_default());
+            (&entry.path, result)
+        })
+        .buffer_unordered(SCAN_CONCURRENCY)
+        .collect()
+        .await;
     for (path, result) in results {
         if let Some(roots) = result {
             declarations.insert(path.clone(), roots);
+            retried.remove(path);
         } else {
+            retried.insert(path.clone());
             incomplete = true;
         }
     }
@@ -247,8 +253,13 @@ async fn read_edges(
     files: &BTreeMap<&str, &TreeEntry>,
     mut queue: VecDeque<String>,
     deadline: Instant,
-    edges: &mut Edges,
+    evidence: &mut Evidence,
 ) -> bool {
+    let edges = &mut evidence.edges;
+    let retried = &mut evidence.retry_edges;
+    queue
+        .make_contiguous()
+        .sort_by_key(|path| retried.contains(path));
     let mut seen: HashSet<_> = edges.keys().cloned().collect();
     let mut attempts = 0;
     let mut bytes_left = SCAN_BYTES;
@@ -262,11 +273,15 @@ async fn read_edges(
             }
             let Some(size) = files[path.as_str()]
                 .size
-                .filter(|&size| size <= LAYER_BYTES && size <= bytes_left)
+                .filter(|&size| size <= LAYER_BYTES)
             else {
                 continue;
             };
             if is_package(&path) {
+                continue;
+            }
+            if size > bytes_left {
+                incomplete = true;
                 continue;
             }
             attempts += 1;
@@ -308,13 +323,15 @@ async fn read_edges(
                         queue.push_front(target.clone());
                     }
                 }
+                retried.remove(&path);
                 edges.insert(path, targets);
             } else {
+                retried.insert(path);
                 incomplete = true;
             }
         }
     }
-    incomplete || (!queue.is_empty() && Instant::now() >= deadline)
+    incomplete || !queue.is_empty()
 }
 
 fn authored_arcs(bytes: Arc<[u8]>) -> Option<BTreeSet<String>> {

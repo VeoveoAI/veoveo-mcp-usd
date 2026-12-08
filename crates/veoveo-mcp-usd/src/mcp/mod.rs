@@ -232,7 +232,6 @@ impl UsdMcp {
                     })
                 })
                 .collect()
-                .await
         } else {
             gathered
                 .iter()

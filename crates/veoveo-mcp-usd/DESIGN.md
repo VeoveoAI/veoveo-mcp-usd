@@ -189,7 +189,7 @@ with clear root stages can stand on their own even when other scenes use them.
 Metadata listing does not wait for a scan. The browser can silently refresh
 while it progresses. An authorized request starts a bounded background scan,
 and a later request resumes missing reads from the evidence already verified
-at that revision. A transient read failure does not establish layer ownership.
+at that revision. Bounded passes advance past failed and already inspected metadata before retrying queued reads. A transient read failure does not establish layer ownership.
 `include_layers` exposes the full set of USD files, with known supporting
 layers identified and eligible for their own previews. The card names its
 source directory alongside its size. The ordinary tool listing keeps the
@@ -198,7 +198,7 @@ browser's catalog.
 
 An exact `path` with `repository` resolves a stage at any revision outside
 pagination. Browser results carry the listed revision. The preview address
-uses that revision, repository ID and exact path so the same source opens
+accepts an exact revision, repository ID and path so the same source opens
 after a reload or from a shared link. The viewer opens that source, and
 Related files opens the Repo Files gallery at the same repository revision
 and containing folder.

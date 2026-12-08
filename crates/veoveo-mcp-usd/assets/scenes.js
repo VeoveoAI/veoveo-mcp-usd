@@ -34,7 +34,7 @@ veoveoGallery((ui) => {
   const sourceFrom = (args) => {
     const { previewRepository: repository, previewRef: branch, previewPath: path } = args;
     if (typeof repository !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(repository)) return null;
-    if (typeof branch !== "string" || (branch !== BRANCH && !/^@[a-f0-9]{64}$/.test(branch))) return null;
+    if (typeof branch !== "string" || !/^@[a-f0-9]{64}$/.test(branch)) return null;
     if (typeof path !== "string" || !/\.usd[acz]?$/i.test(path) || /[\\\x00-\x1f\x7f]/.test(path)) return null;
     if (path.split("/").some((part) => !part || part === "." || part === "..")) return null;
     return { repository, branch, path };
