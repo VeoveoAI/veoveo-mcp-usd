@@ -221,7 +221,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -232,7 +232,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1504,7 +1504,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-time",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3068,7 +3068,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4144,6 +4144,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "jiff"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4860,7 +4895,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6255,8 +6290,8 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.11.0"
-source = "git+https://github.com/VeoveoAI/rust-sdk?rev=1e7caf018db7eb3bed2e81023e10fc0ce58af8a5#1e7caf018db7eb3bed2e81023e10fc0ce58af8a5"
+version = "3.12.1"
+source = "git+https://github.com/VeoveoAI/rust-sdk?rev=8aef998adaaad529fe6445df22e2a7bb141fd5a9#8aef998adaaad529fe6445df22e2a7bb141fd5a9"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -6267,6 +6302,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "indexmap",
+ "jiff",
  "libc",
  "pastey",
  "percent-encoding",
@@ -6292,8 +6328,8 @@ dependencies = [
 
 [[package]]
 name = "rmcp-macros"
-version = "3.11.0"
-source = "git+https://github.com/VeoveoAI/rust-sdk?rev=1e7caf018db7eb3bed2e81023e10fc0ce58af8a5#1e7caf018db7eb3bed2e81023e10fc0ce58af8a5"
+version = "3.12.1"
+source = "git+https://github.com/VeoveoAI/rust-sdk?rev=8aef998adaaad529fe6445df22e2a7bb141fd5a9#8aef998adaaad529fe6445df22e2a7bb141fd5a9"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -6372,7 +6408,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6428,7 +6464,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6615,9 +6651,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -6836,7 +6872,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7216,7 +7252,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7941,7 +7977,7 @@ dependencies = [
 [[package]]
 name = "veoveo-audit-contract"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=d8b0e6fc857649b2c2dba081fce08946a33b6d97#d8b0e6fc857649b2c2dba081fce08946a33b6d97"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=dfed5a8f76a969e73d23e28563f069a9811b4863#dfed5a8f76a969e73d23e28563f069a9811b4863"
 dependencies = [
  "chrono",
  "iri-string",
@@ -7956,7 +7992,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=2ae51d84ae066f0de12f285aa662da9c15b79e4f#2ae51d84ae066f0de12f285aa662da9c15b79e4f"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=e29ed5ec30623f7ae5c175f0d1beea3b6dbd25bb#e29ed5ec30623f7ae5c175f0d1beea3b6dbd25bb"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -8007,7 +8043,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-macros"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=2ae51d84ae066f0de12f285aa662da9c15b79e4f#2ae51d84ae066f0de12f285aa662da9c15b79e4f"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=e29ed5ec30623f7ae5c175f0d1beea3b6dbd25bb#e29ed5ec30623f7ae5c175f0d1beea3b6dbd25bb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8022,7 +8058,7 @@ source = "git+https://github.com/VeoveoAI/veoveo-hub-ui?rev=ac983d78444d6c453b0f
 [[package]]
 name = "veoveo-macros"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=d8b0e6fc857649b2c2dba081fce08946a33b6d97#d8b0e6fc857649b2c2dba081fce08946a33b6d97"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=dfed5a8f76a969e73d23e28563f069a9811b4863#dfed5a8f76a969e73d23e28563f069a9811b4863"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8033,7 +8069,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-artifact"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=71f6b56885a9082b7b4ff1dc71d07b82b2554fd8#71f6b56885a9082b7b4ff1dc71d07b82b2554fd8"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=1702c4e7813c2d119d81cd3754b92a536d43b493#1702c4e7813c2d119d81cd3754b92a536d43b493"
 dependencies = [
  "bytes",
  "chrono",
@@ -8094,7 +8130,7 @@ dependencies = [
 [[package]]
 name = "veoveo-skills"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=d8b0e6fc857649b2c2dba081fce08946a33b6d97#d8b0e6fc857649b2c2dba081fce08946a33b6d97"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=dfed5a8f76a969e73d23e28563f069a9811b4863#dfed5a8f76a969e73d23e28563f069a9811b4863"
 dependencies = [
  "serde_json",
  "sha2 0.11.0",
@@ -8106,7 +8142,7 @@ dependencies = [
 [[package]]
 name = "veoveo-store"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=d8b0e6fc857649b2c2dba081fce08946a33b6d97#d8b0e6fc857649b2c2dba081fce08946a33b6d97"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=dfed5a8f76a969e73d23e28563f069a9811b4863#dfed5a8f76a969e73d23e28563f069a9811b4863"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -8130,7 +8166,7 @@ dependencies = [
 [[package]]
 name = "veoveo-task"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=d8b0e6fc857649b2c2dba081fce08946a33b6d97#d8b0e6fc857649b2c2dba081fce08946a33b6d97"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=dfed5a8f76a969e73d23e28563f069a9811b4863#dfed5a8f76a969e73d23e28563f069a9811b4863"
 dependencies = [
  "async-stream",
  "base64 0.23.1",
@@ -8156,7 +8192,7 @@ dependencies = [
 [[package]]
 name = "veoveo-task-contract"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=d8b0e6fc857649b2c2dba081fce08946a33b6d97#d8b0e6fc857649b2c2dba081fce08946a33b6d97"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=dfed5a8f76a969e73d23e28563f069a9811b4863#dfed5a8f76a969e73d23e28563f069a9811b4863"
 dependencies = [
  "schemars",
  "serde",
@@ -8167,7 +8203,7 @@ dependencies = [
 [[package]]
 name = "veoveo-types"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=d8b0e6fc857649b2c2dba081fce08946a33b6d97#d8b0e6fc857649b2c2dba081fce08946a33b6d97"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=dfed5a8f76a969e73d23e28563f069a9811b4863#dfed5a8f76a969e73d23e28563f069a9811b4863"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -8186,7 +8222,7 @@ dependencies = [
 [[package]]
 name = "veoveo-usage"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=d8b0e6fc857649b2c2dba081fce08946a33b6d97#d8b0e6fc857649b2c2dba081fce08946a33b6d97"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=dfed5a8f76a969e73d23e28563f069a9811b4863#dfed5a8f76a969e73d23e28563f069a9811b4863"
 dependencies = [
  "chrono",
  "serde_json",
@@ -8201,7 +8237,7 @@ dependencies = [
 [[package]]
 name = "veoveo-usage-contract"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=d8b0e6fc857649b2c2dba081fce08946a33b6d97#d8b0e6fc857649b2c2dba081fce08946a33b6d97"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=dfed5a8f76a969e73d23e28563f069a9811b4863#dfed5a8f76a969e73d23e28563f069a9811b4863"
 dependencies = [
  "chrono",
  "schemars",
@@ -8623,7 +8659,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
