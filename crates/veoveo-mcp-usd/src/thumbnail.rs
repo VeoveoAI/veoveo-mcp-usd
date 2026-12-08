@@ -362,11 +362,9 @@ impl Thumbnails {
                     &cover_path(&request.path),
                 )
                 .await
+            && let Some(picture) = self.ready_cover(&probe, request.size).await
         {
-            return self
-                .ready_cover(&probe, request.size)
-                .await
-                .map_or_else(|| empty(ThumbnailStatus::Pending), ready_picture);
+            return ready_picture(picture);
         }
         let picture = self
             .reuse(request, &probe, |path| async move {

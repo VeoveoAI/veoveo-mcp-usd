@@ -192,7 +192,9 @@ and a later request resumes missing reads from the evidence already verified
 at that revision. Bounded passes advance past failed and already inspected metadata before retrying queued reads. A transient read failure does not establish layer ownership.
 `include_layers` exposes the full set of USD files, with known supporting
 layers identified and eligible for their own previews. The card names its
-source directory alongside its size. The ordinary tool listing keeps the
+source directory alongside its size. An authored cover's cold or unreadable
+bytes do not hide a validated rendered thumbnail already in the cache.
+The ordinary tool listing keeps the
 existing folder and stage selection rules unless the caller opts into the
 browser's catalog.
 
