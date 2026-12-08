@@ -203,27 +203,32 @@ async fn read_declarations(
         .collect();
     waiting.sort_by_key(|entry| retried.contains(&entry.path));
     let mut incomplete = waiting.len() > SCAN_FILES;
-    let results: Vec<_> = stream::iter(waiting.into_iter().take(SCAN_FILES))
-        .map(|entry| async move {
+    let paths: Vec<_> = waiting
+        .into_iter()
+        .take(SCAN_FILES)
+        .map(|entry| entry.path.clone())
+        .collect();
+    let results: Vec<_> = stream::iter(paths)
+        .map(|path| async move {
             let result = timeout_at(
                 (Instant::now() + READ_TIME).min(deadline),
-                reader.bounded_file(repository, branch, &entry.path, MANIFEST_BYTES as usize),
+                reader.bounded_file(repository, branch, &path, MANIFEST_BYTES as usize),
             )
             .await
             .ok()
             .and_then(Result::ok)
-            .map(|file| roots_from_declaration(&entry.path, &file.bytes).unwrap_or_default());
-            (&entry.path, result)
+            .map(|file| roots_from_declaration(&path, &file.bytes).unwrap_or_default());
+            (path, result)
         })
         .buffer_unordered(SCAN_CONCURRENCY)
         .collect()
         .await;
     for (path, result) in results {
         if let Some(roots) = result {
-            declarations.insert(path.clone(), roots);
-            retried.remove(path);
+            retried.remove(&path);
+            declarations.insert(path, roots);
         } else {
-            retried.insert(path.clone());
+            retried.insert(path);
             incomplete = true;
         }
     }
