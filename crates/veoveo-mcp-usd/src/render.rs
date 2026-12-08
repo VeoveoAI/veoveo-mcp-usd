@@ -12,6 +12,8 @@
 //! which looks through one of the stage's cameras. A `TIME` of `start` is the stage's start.
 
 use std::{
+    error::Error,
+    fmt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -60,9 +62,16 @@ const EMPTY: u32 = 120;
 pub const NO_VISIBLE_GEOMETRY_EXIT: u8 = 2;
 
 /// The renderer reached a ready stage without any visible bounds.
-#[derive(Debug, thiserror::Error)]
-#[error("the stage shows no visible geometry")]
+#[derive(Debug)]
 pub struct NoVisibleGeometry;
+
+impl fmt::Display for NoVisibleGeometry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the stage shows no visible geometry")
+    }
+}
+
+impl Error for NoVisibleGeometry {}
 
 /// Where a frame looks from.
 #[derive(Debug, PartialEq)]
