@@ -1,5 +1,4 @@
-// The scenes a person can read, from every repository that holds one, a page at a time. The server
-// finds them and answers the pictures that are ready with each page.
+// List scene metadata first and check thumbnails as their cards come into view.
 veoveoGallery((ui) => {
   const BRANCH = "main";
   /** The Hub's page for a file; each segment is encoded once. */
@@ -8,13 +7,14 @@ veoveoGallery((ui) => {
     return `/${parts.map(encodeURIComponent).join("/")}`;
   };
   const keyOf = (scene) => `${scene.repository.id}\0${BRANCH}\0${scene.path}`;
+  const sourceOf = ({ repository, branch, path }) => ({ repository, branch, path });
   return {
     title: "USD scenes",
     aspect: "16 / 9",
     placeholder: "Search",
     remoteSearch: true,
     list: async ({ search, cursor }) => {
-      const asked = { all: true };
+      const asked = { all: true, metadata_only: true };
       if (search) asked.search = search;
       if (cursor) asked.cursor = cursor;
       const { scenes = [], next } = await ui.tool("list_scenes", asked);
@@ -33,10 +33,13 @@ veoveoGallery((ui) => {
         })),
         next,
         empty: "No repository you can read holds a scene.",
-        pictures: scenes.filter((scene) => scene.picture).map((scene) => ({ key: keyOf(scene), ...scene.picture })),
       };
     },
-    thumbnail: (item, size) => ui.tool("thumbnail", { repository: item.repository, branch: item.branch, path: item.path, size }, ui.PICTURE_TIMEOUT),
+    thumbnails: async (items, size) => {
+      const { thumbnails } = await ui.tool("thumbnails", { stages: items.map(sourceOf), size });
+      return thumbnails.map((result) => ({ ...result, pending: result.status === "pending" }));
+    },
+    thumbnail: (item, size) => ui.tool("thumbnail", { ...sourceOf(item), size }, ui.PICTURE_TIMEOUT),
     open: (item) => viewUrl(item.repository, item.branch, item.path),
   };
 });

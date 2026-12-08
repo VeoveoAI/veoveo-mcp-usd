@@ -37,6 +37,9 @@ pub struct ListScenesRequest {
     /// How many scenes, at most 120.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Return scene metadata without checking for kept pictures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub metadata_only: bool,
 }
 
 /// A repository the caller can read.
@@ -124,6 +127,68 @@ pub struct StageThumbnail {
     /// The picture, in base64.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
+}
+
+/// The source of a stage thumbnail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThumbnailStage {
+    pub repository: RepositoryId,
+    pub branch: BranchName,
+    pub path: StagePath,
+}
+
+/// The arguments of the cache-only `thumbnails` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = UsdProvider, output = StageThumbnails, name = "thumbnails")]
+pub struct ThumbnailsRequest {
+    /// The visible stages, at most 24.
+    pub stages: Vec<ThumbnailStage>,
+    #[serde(default)]
+    pub size: ThumbnailSize,
+}
+
+/// Whether a stage's picture can be served now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThumbnailStatus {
+    /// The picture and all its contributing reads were verified.
+    Ready,
+    /// The single-stage tool can still provide a picture.
+    Pending,
+    /// A previous attempt recorded why this stage could not be drawn.
+    Unavailable,
+    /// This request could not verify the source. A later request can try again.
+    Error,
+}
+
+/// A recorded reason this composition had no picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThumbnailUnavailable {
+    NoVisibleGeometry,
+    RenderFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadyThumbnail {
+    pub status: ThumbnailStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ThumbnailUnavailable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
+/// What `thumbnails` answers, in request order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(veoveo_hub_sdk::SingleOutput)]
+pub struct StageThumbnails {
+    pub thumbnails: Vec<ReadyThumbnail>,
 }
 
 /// The arguments of `inspect_stage`.
@@ -262,6 +327,19 @@ pub struct RenderedStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_listing_checks_for_pictures_unless_opted_out() {
+        let ordinary: ListScenesRequest = serde_json::from_str(r#"{"all":true}"#).unwrap();
+        let metadata: ListScenesRequest =
+            serde_json::from_str(r#"{"all":true,"metadata_only":true}"#).unwrap();
+        assert!(!ordinary.metadata_only);
+        assert!(metadata.metadata_only);
+        assert_eq!(
+            serde_json::to_value(ordinary).unwrap(),
+            serde_json::json!({"all": true})
+        );
+    }
 
     #[test]
     fn a_render_camera_is_a_prim_or_a_look() {

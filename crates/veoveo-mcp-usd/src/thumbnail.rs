@@ -3,22 +3,32 @@
 //! so a root grant cannot expose a separately owned linked layer from a warm cache. What is kept is only
 //! a small picture of a stage, under a name its content decides, and any of it can be drawn again.
 use std::{
+    borrow::Borrow,
     collections::{BTreeMap, HashMap},
     future::Future,
+    io::Write as _,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
-    time::{Duration, SystemTime},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, anyhow};
 use base64::Engine as _;
+use futures::{StreamExt as _, stream};
 use sha2::{Digest, Sha256};
-use tokio::sync::Semaphore;
+use tokio::sync::{OnceCell, Semaphore};
 use usd_bevy::instance::UsdInstanceOverrides;
 
 use crate::{
-    contract::{StageThumbnail, ThumbnailRequest, ThumbnailSize},
+    contract::{
+        BranchName, ReadyThumbnail, RepositoryId, StageThumbnail, ThumbnailRequest, ThumbnailSize,
+        ThumbnailStage, ThumbnailStatus, ThumbnailUnavailable,
+    },
     hub::{HubError, Probe, Reader},
+    render::NoVisibleGeometry,
     stage::{self, Scope, StageError},
     work::{self, FRAME},
 };
@@ -33,6 +43,10 @@ const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 const DRAW_TIMEOUT: Duration = Duration::from_secs(180);
 /// How many stages draw at once. Each one composes the whole stage, on a GPU others use too.
 const CONCURRENT_DRAWS: usize = 4;
+/// Keeps a gallery batch bounded without serializing a whole screen of source checks.
+const CONCURRENT_READY_CHECKS: usize = 8;
+/// Caps the total readiness probes across callers, independent of draw work.
+const CONCURRENT_READY_PROBES: usize = 16;
 /// The quality of the pictures.
 const JPEG_QUALITY: u8 = 82;
 /// The media type of the pictures.
@@ -43,6 +57,7 @@ const MEDIA_TYPE: &str = "image/jpeg";
 pub struct Thumbnails {
     directory: PathBuf,
     permits: Arc<Semaphore>,
+    ready_probes: Arc<Semaphore>,
     drawing: Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>,
 }
 
@@ -54,6 +69,7 @@ impl Thumbnails {
         Ok(Self {
             directory,
             permits: Arc::new(Semaphore::new(CONCURRENT_DRAWS)),
+            ready_probes: Arc::new(Semaphore::new(CONCURRENT_READY_PROBES)),
             drawing: Arc::default(),
         })
     }
@@ -65,31 +81,49 @@ impl Thumbnails {
         reader: &Reader,
         request: &ThumbnailRequest,
     ) -> Result<StageThumbnail, HubError> {
+        let started = Instant::now();
         let probe = reader
             .probe(&request.repository, &request.branch, request.path.as_str())
             .await?;
-        let key = key(&probe, request.path.as_str());
-        if self.reuse(reader, request, &probe, &key).await
-            && let Some(found) = self.kept(&key, request.size).await
-        {
+        let Ok(branch) = frozen_source(&probe) else {
+            return Ok(StageThumbnail::default());
+        };
+        let key = key(&request.repository, &probe, request.path.as_str());
+        if let Some(found) = self.picture(reader, request, &probe, &branch).await {
+            tracing::info!(
+                outcome = "cache_hit",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "usd thumbnail"
+            );
             return Ok(found);
         }
-        if self.failed_lately(&key).await {
-            return Ok(StageThumbnail::default());
-        }
+        let queued = Instant::now();
         let turn = self.turn(&key);
         let _turn = turn.lock().await;
-        if self.reuse(reader, request, &probe, &key).await
-            && let Some(found) = self.kept(&key, request.size).await
-        {
+        if let Some(found) = self.picture(reader, request, &probe, &branch).await {
+            tracing::info!(
+                outcome = "cache_hit_after_wait",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "usd thumbnail"
+            );
             return Ok(found);
+        }
+        if self.failed_lately(&key).await.is_some() {
+            tracing::info!(
+                outcome = "known_failure",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "usd thumbnail"
+            );
+            return Ok(StageThumbnail::default());
         }
         let Ok(_permit) = self.permits.acquire().await else {
             return Ok(StageThumbnail::default());
         };
-        let Ok(branch) = stage::frozen_branch(probe.revision.as_deref()) else {
-            return Ok(StageThumbnail::default());
-        };
+        let reading = Instant::now();
+        tracing::info!(
+            queue_ms = queued.elapsed().as_millis() as u64,
+            "usd thumbnail draw started"
+        );
         let gathered = match stage::gather(
             reader,
             &request.repository,
@@ -103,24 +137,57 @@ impl Thumbnails {
             Ok(gathered) => gathered,
             // That the files could not be read now says nothing of the stage.
             Err(StageError::Hub(error)) => {
-                tracing::warn!(%error, "a stage could not be read to draw it");
+                tracing::warn!(%error, outcome = "read_error", elapsed_ms = started.elapsed().as_millis() as u64, "usd thumbnail");
                 return Ok(StageThumbnail::default());
             }
             Err(error) => {
-                tracing::warn!(%error, "a stage's picture could not be drawn");
-                let _ = tokio::fs::write(self.failed_path(&key), b"").await;
+                tracing::warn!(%error, outcome = "compose_error", elapsed_ms = started.elapsed().as_millis() as u64, "usd thumbnail");
                 return Ok(StageThumbnail::default());
             }
         };
+        let gather_ms = reading.elapsed().as_millis() as u64;
         if !gathered.missing.is_empty() {
+            tracing::info!(
+                outcome = "missing_dependencies",
+                gather_ms,
+                missing = gathered.missing.len(),
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "usd thumbnail"
+            );
+            return Ok(StageThumbnail::default());
+        }
+        if package(request.path.as_str()) && gathered.files.len() != 1 {
+            tracing::info!(
+                outcome = "package_needs_external_files",
+                gather_ms,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "usd thumbnail"
+            );
             return Ok(StageThumbnail::default());
         }
         match self.draw(reader, request, gathered, &probe, &key).await {
-            Ok(()) => Ok(self.kept(&key, request.size).await.unwrap_or_default()),
+            Ok(draw_ms) => {
+                tracing::info!(
+                    outcome = "drawn",
+                    gather_ms,
+                    draw_ms,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "usd thumbnail"
+                );
+                Ok(self.kept(&key, request.size).await.unwrap_or_default())
+            }
+            Err(error) if error.is::<NoVisibleGeometry>() => {
+                let _ = tokio::fs::write(self.failed_path(&key), b"no_visible_geometry").await;
+                tracing::info!(
+                    outcome = "no_visible_geometry",
+                    gather_ms,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "usd thumbnail"
+                );
+                Ok(StageThumbnail::default())
+            }
             Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), "a stage's picture could not be drawn");
-                // A later call tries again once this is old. A failure to note it only costs a retry.
-                let _ = tokio::fs::write(self.failed_path(&key), b"").await;
+                tracing::warn!(error = %format!("{error:#}"), outcome = "draw_error", gather_ms, elapsed_ms = started.elapsed().as_millis() as u64, "usd thumbnail");
                 Ok(StageThumbnail::default())
             }
         }
@@ -154,22 +221,170 @@ impl Thumbnails {
     pub async fn ready(
         &self,
         reader: &Reader,
-        repository: &crate::contract::RepositoryId,
-        branch: &crate::contract::BranchName,
-        path: &str,
+        request: &ThumbnailRequest,
     ) -> Option<StageThumbnail> {
-        let probe = reader.probe(repository, branch, path).await.ok()?;
-        let request = ThumbnailRequest {
-            repository: repository.clone(),
-            branch: branch.clone(),
-            path: crate::contract::StagePath::parse(path).ok()?,
-            size: ThumbnailSize::Small,
+        let probe = reader
+            .probe(&request.repository, &request.branch, request.path.as_str())
+            .await
+            .ok()?;
+        let branch = frozen_source(&probe).ok()?;
+        self.picture(reader, request, &probe, &branch).await
+    }
+
+    pub async fn ready_batch(
+        &self,
+        reader: &Reader,
+        stages: Vec<ThumbnailStage>,
+        size: ThumbnailSize,
+        mut budget: usize,
+    ) -> Vec<ReadyThumbnail> {
+        let started = Instant::now();
+        let cache = ProbeCache::default();
+        let mut answers: Vec<_> = stream::iter(stages.into_iter().enumerate())
+            .map(|(index, stage)| {
+                let cache = &cache;
+                async move {
+                    let request = ThumbnailRequest {
+                        repository: stage.repository,
+                        branch: stage.branch,
+                        path: stage.path,
+                        size,
+                    };
+                    (index, self.ready_item(reader, cache, &request).await)
+                }
+            })
+            .buffer_unordered(CONCURRENT_READY_CHECKS)
+            .collect()
+            .await;
+        answers.sort_by_key(|(index, _)| *index);
+        let mut ready = 0;
+        let mut misses = 0;
+        let mut unavailable = 0;
+        let mut errors = 0;
+        let mut deferred = 0;
+        let mut base64_bytes = 0;
+        let answers: Vec<_> = answers
+            .into_iter()
+            .map(|(_, mut answer)| {
+                match answer.status {
+                    ThumbnailStatus::Ready => {
+                        ready += 1;
+                        let bytes = answer.data.as_ref().map_or(0, String::len);
+                        if bytes > budget {
+                            deferred += 1;
+                            answer = empty(ThumbnailStatus::Pending);
+                        } else {
+                            budget -= bytes;
+                            base64_bytes += bytes;
+                        }
+                    }
+                    ThumbnailStatus::Pending => misses += 1,
+                    ThumbnailStatus::Unavailable => unavailable += 1,
+                    ThumbnailStatus::Error => errors += 1,
+                }
+                answer
+            })
+            .collect();
+        tracing::info!(
+            items = answers.len(),
+            lore_probes = cache.probes.load(Ordering::Relaxed),
+            coalesced =
+                cache.requested.load(Ordering::Relaxed) - cache.probes.load(Ordering::Relaxed),
+            ready,
+            misses,
+            unavailable,
+            errors,
+            deferred,
+            base64_bytes,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "usd thumbnail readiness"
+        );
+        answers
+    }
+
+    async fn ready_item(
+        &self,
+        reader: &Reader,
+        cache: &ProbeCache,
+        request: &ThumbnailRequest,
+    ) -> ReadyThumbnail {
+        let root = request.path.as_str();
+        let Ok(probe) = self
+            .cached_probe(reader, cache, &request.repository, &request.branch, root)
+            .await
+        else {
+            return empty(ThumbnailStatus::Error);
         };
-        let key = key(&probe, path);
-        if !self.reuse(reader, &request, &probe, &key).await {
-            return None;
+        let Ok(branch) = frozen_source(&probe) else {
+            return empty(ThumbnailStatus::Error);
+        };
+        let branch = &branch;
+        let picture = self
+            .reuse(request, &probe, |path| async move {
+                probe_address(
+                    self.cached_probe(reader, cache, &request.repository, branch, &path)
+                        .await,
+                )
+            })
+            .await;
+        match picture {
+            Ok(Some(picture)) => ReadyThumbnail {
+                status: ThumbnailStatus::Ready,
+                reason: None,
+                media_type: picture.media_type,
+                data: picture.data,
+            },
+            Err(_) => empty(ThumbnailStatus::Error),
+            Ok(None) => {
+                let key = key(&request.repository, &probe, root);
+                if let Some(reason) = self.failed_lately(&key).await {
+                    ReadyThumbnail {
+                        reason: Some(reason),
+                        ..empty(ThumbnailStatus::Unavailable)
+                    }
+                } else {
+                    empty(ThumbnailStatus::Pending)
+                }
+            }
         }
-        self.kept(&key, ThumbnailSize::Small).await
+    }
+
+    async fn cached_probe(
+        &self,
+        reader: &Reader,
+        cache: &ProbeCache,
+        repository: &RepositoryId,
+        branch: &BranchName,
+        path: &str,
+    ) -> Result<Probe, Arc<HubError>> {
+        cache
+            .read(
+                (repository.clone(), branch.clone(), path.to_owned()),
+                async {
+                    let _permit = self
+                        .ready_probes
+                        .acquire()
+                        .await
+                        .expect("the probe limiter stays open");
+                    reader.probe(repository, branch, path).await
+                },
+            )
+            .await
+    }
+
+    async fn picture(
+        &self,
+        reader: &Reader,
+        request: &ThumbnailRequest,
+        probe: &Probe,
+        branch: &BranchName,
+    ) -> Option<StageThumbnail> {
+        self.reuse(request, probe, |path| async move {
+            address_now(reader, &request.repository, branch, &path).await
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn kept(&self, key: &str, size: ThumbnailSize) -> Option<StageThumbnail> {
@@ -180,74 +395,60 @@ impl Thumbnails {
         })
     }
 
-    /// A new tip need not mean a new picture. What a stage read when it was drawn is noted beside
-    /// its picture, and when each of those files is unchanged, and each it looked for is still not
-    /// there, the picture stands for this tip too.
-    async fn reuse(
+    /// A new tip can use the same complete picture when every contributor is readable and unchanged.
+    async fn reuse<F, Fut, E>(
         &self,
-        reader: &Reader,
         request: &ThumbnailRequest,
         probe: &Probe,
-        key: &str,
-    ) -> bool {
-        let Ok(noted) = tokio::fs::read(self.uses_path(probe, request.path.as_str())).await else {
-            return false;
+        read: F,
+    ) -> Result<Option<StageThumbnail>, E>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: Future<Output = Result<Option<String>, E>>,
+    {
+        let root = request.path.as_str();
+        let Ok(noted) = tokio::fs::read(self.uses_path(&request.repository, probe, root)).await
+        else {
+            return Ok(None);
         };
         let Ok(uses) = serde_json::from_slice::<Uses>(&noted) else {
-            return false;
+            return Ok(None);
         };
-        let Ok(branch) = stage::frozen_branch(probe.revision.as_deref()) else {
-            return false;
-        };
-        let repository = &request.repository;
-        let branch = &branch;
-        if !uses
-            .readable_unchanged(|path| async move {
-                address_now(reader, repository, branch, &path).await
-            })
-            .await
-        {
-            return false;
+        if package(root) && uses.files.len() != 1 {
+            return Ok(None);
         }
-        if uses.key == key {
-            return true;
+        if uses.readable_unchanged(root, &probe.address, read).await? {
+            return Ok(self.kept(&uses.key, request.size).await);
         }
-        for size in [ThumbnailSize::Small, ThumbnailSize::Large] {
-            if tokio::fs::copy(self.path(&uses.key, size), self.path(key, size))
-                .await
-                .is_err()
-            {
-                return false;
-            }
-        }
-        true
+        Ok(None)
     }
 
     /// What a stage's picture depends on, by the stage's content.
-    fn uses_path(&self, probe: &Probe, path: &str) -> PathBuf {
-        let mut hash = Sha256::new();
-        hash.update(RECIPE);
-        hash.update([0]);
-        hash.update(&probe.address);
-        hash.update([0]);
-        hash.update(path);
-        let name: String = hash
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+    fn uses_path(&self, repository: &RepositoryId, probe: &Probe, path: &str) -> PathBuf {
+        let name = if package(path) {
+            checksum([RECIPE, &probe.address, path])
+        } else {
+            checksum([RECIPE, "layered", repository.as_str(), path, &probe.address])
+        };
         self.directory.join(format!("{name}.uses"))
     }
 
-    async fn failed_lately(&self, key: &str) -> bool {
-        let Ok(metadata) = tokio::fs::metadata(self.failed_path(key)).await else {
-            return false;
-        };
-        metadata
+    async fn failed_lately(&self, key: &str) -> Option<ThumbnailUnavailable> {
+        let path = self.failed_path(key);
+        let metadata = tokio::fs::metadata(&path).await.ok()?;
+        let age = metadata
             .modified()
             .ok()
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-            .is_some_and(|age| age < RETRY_AFTER)
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())?;
+        if age >= RETRY_AFTER {
+            return None;
+        }
+        let reason = tokio::fs::read(path).await.ok()?;
+        match reason.as_slice() {
+            b"no_visible_geometry" => Some(ThumbnailUnavailable::NoVisibleGeometry),
+            b"" => Some(ThumbnailUnavailable::RenderFailed),
+            _ => None,
+        }
     }
 
     async fn draw(
@@ -257,9 +458,8 @@ impl Thumbnails {
         gathered: stage::Gathered,
         probe: &Probe,
         key: &str,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<u64> {
         let read: Vec<String> = gathered.files.keys().cloned().collect();
-        let absent: Vec<String> = gathered.missing.iter().cloned().collect();
         let folder = tempfile::tempdir().context("making the picture's temporary folder")?;
         let line = format!("start {}\n", folder.path().join(FRAME).display());
         anyhow::ensure!(
@@ -267,6 +467,7 @@ impl Thumbnails {
             "the temporary folder's path holds a space"
         );
         let drawn = work::draw_frame(
+            work::FrameUse::Thumbnail,
             folder.path(),
             gathered,
             &line,
@@ -278,23 +479,82 @@ impl Thumbnails {
         let small = self.path(key, ThumbnailSize::Small);
         let large = self.path(key, ThumbnailSize::Large);
         let output = drawn.output;
-        tokio::task::spawn_blocking(move || keep(&output, &small, &large))
-            .await
-            .map_err(|error| anyhow!("{error}"))??;
+        let milliseconds = drawn.milliseconds;
         // Failure to authorize/note any contributor prevents future cache hits.
         let branch = stage::frozen_branch(probe.revision.as_deref())?;
         let mut addresses = HashMap::new();
-        for path in read.iter().chain(absent.iter()) {
-            if let Some(address) = address_now(reader, &request.repository, &branch, path).await? {
-                addresses.insert(path.clone(), address);
-            }
+        for path in &read {
+            let address = address_now(reader, &request.repository, &branch, path)
+                .await?
+                .context("a contributing file disappeared after drawing")?;
+            addresses.insert(path.clone(), address);
         }
-        let uses = Uses::of(key, read, absent, &addresses);
+        anyhow::ensure!(
+            addresses.get(request.path.as_str()) == Some(&probe.address),
+            "the root address changed after drawing"
+        );
+        let uses = Uses::of(key, read, Vec::new(), &addresses);
         let noted = serde_json::to_vec(&uses)?;
-        tokio::fs::write(self.uses_path(probe, request.path.as_str()), noted).await?;
-
-        Ok(())
+        let manifest = self.uses_path(&request.repository, probe, request.path.as_str());
+        tokio::task::spawn_blocking(move || {
+            keep(&output, &small, &large)?;
+            publish(&manifest, |file| {
+                file.write_all(&noted).context("writing picture source")
+            })
+        })
+        .await
+        .map_err(|error| anyhow!("{error}"))??;
+        Ok(milliseconds)
     }
+}
+
+type ProbeKey = (RepositoryId, BranchName, String);
+type ProbeEntry = Arc<OnceCell<Result<Probe, Arc<HubError>>>>;
+
+/// Memoizes authorized answers only among stages of one caller's readiness request.
+#[derive(Default)]
+struct ProbeCache {
+    answers: Mutex<HashMap<ProbeKey, ProbeEntry>>,
+    requested: AtomicUsize,
+    probes: AtomicUsize,
+}
+
+impl ProbeCache {
+    async fn read(
+        &self,
+        key: ProbeKey,
+        read: impl Future<Output = Result<Probe, HubError>>,
+    ) -> Result<Probe, Arc<HubError>> {
+        self.requested.fetch_add(1, Ordering::Relaxed);
+        let answer = {
+            let mut answers = self.answers.lock().unwrap_or_else(|held| held.into_inner());
+            answers.entry(key).or_default().clone()
+        };
+        answer
+            .get_or_init(|| async {
+                self.probes.fetch_add(1, Ordering::Relaxed);
+                read.await.map_err(Arc::new)
+            })
+            .await
+            .clone()
+    }
+}
+
+fn empty(status: ThumbnailStatus) -> ReadyThumbnail {
+    ReadyThumbnail {
+        status,
+        reason: None,
+        media_type: None,
+        data: None,
+    }
+}
+
+fn frozen_source(probe: &Probe) -> anyhow::Result<BranchName> {
+    anyhow::ensure!(
+        !probe.address.is_empty(),
+        "the root omitted its content address"
+    );
+    Ok(stage::frozen_branch(probe.revision.as_deref())?)
 }
 
 async fn address_now(
@@ -303,9 +563,13 @@ async fn address_now(
     branch: &crate::contract::BranchName,
     path: &str,
 ) -> Result<Option<String>, HubError> {
-    match reader.probe(repository, branch, path).await {
-        Ok(probe) => Ok(Some(probe.address)),
-        Err(error) if error.is_not_found() => Ok(None),
+    probe_address(reader.probe(repository, branch, path).await)
+}
+
+fn probe_address<E: Borrow<HubError>>(answer: Result<Probe, E>) -> Result<Option<String>, E> {
+    match answer {
+        Ok(probe) => Ok(Some(probe.address).filter(|address| !address.is_empty())),
+        Err(error) if error.borrow().is_not_found() => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -339,35 +603,63 @@ impl Uses {
         }
     }
 
-    async fn readable_unchanged<F, Fut, E>(&self, mut probe: F) -> bool
+    async fn readable_unchanged<F, Fut, E>(
+        &self,
+        root: &str,
+        root_address: &str,
+        mut probe: F,
+    ) -> Result<bool, E>
     where
         F: FnMut(String) -> Fut,
         Fut: Future<Output = Result<Option<String>, E>>,
     {
+        if self.files.get(root).and_then(Option::as_deref) != Some(root_address) {
+            return Ok(false);
+        }
         for (path, expected) in &self.files {
             // Old partial-stage pictures are not complete environment previews.
             if expected.is_none() {
-                return false;
+                return Ok(false);
             }
-            match probe(path.clone()).await {
-                Ok(current) if &current == expected => {}
-                _ => return false,
+            if path == root {
+                continue; // The root's fresh read supplied the revision and address above.
+            }
+            if &probe(path.clone()).await? != expected {
+                return Ok(false);
             }
         }
-        true
+        Ok(true)
     }
 }
 
 /// The name a picture is kept under: from the file's content, and for a stage that is not one
 /// self-contained package, from the branch's tip too, since a layer it names may have changed.
-fn key(probe: &Probe, path: &str) -> String {
+fn key(repository: &RepositoryId, probe: &Probe, path: &str) -> String {
+    if package(path) {
+        return checksum([RECIPE, &probe.address]);
+    }
+    checksum([
+        RECIPE,
+        "layered",
+        repository.as_str(),
+        path,
+        &probe.address,
+        probe.revision.as_deref().unwrap_or_default(),
+    ])
+}
+
+fn package(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("usdz"))
+}
+
+fn checksum<const N: usize>(parts: [&str; N]) -> String {
     let mut hash = Sha256::new();
-    hash.update(RECIPE);
-    hash.update([0]);
-    hash.update(&probe.address);
-    if !path.to_ascii_lowercase().ends_with(".usdz") {
-        hash.update([0]);
-        hash.update(probe.revision.as_deref().unwrap_or_default());
+    for (index, part) in parts.into_iter().enumerate() {
+        if index > 0 {
+            hash.update([0]);
+        }
+        hash.update(part);
     }
     hash.finalize()
         .iter()
@@ -384,18 +676,25 @@ fn keep(frame: &Path, small: &Path, large: &Path) -> anyhow::Result<()> {
 }
 
 fn write_jpeg(image: &image::DynamicImage, path: &Path) -> anyhow::Result<()> {
-    let partial = path.with_extension("partial");
-    {
-        let mut file = std::io::BufWriter::new(std::fs::File::create(&partial)?);
+    publish(path, |file| {
         image
             .to_rgb8()
             .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
-                &mut file,
+                file,
                 JPEG_QUALITY,
             ))
-            .context("encoding a picture")?;
-    }
-    std::fs::rename(&partial, path)?;
+            .context("encoding a picture")
+    })
+}
+
+fn publish(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let parent = path.parent().context("the cache file's directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    write(file.as_file_mut())?;
+    file.persist(path)?;
     Ok(())
 }
 
@@ -416,44 +715,39 @@ mod tests {
             Vec::new(),
             &addresses,
         );
-        assert!(
-            uses.readable_unchanged(|path| std::future::ready(Ok::<_, ()>(
-                addresses.get(&path).cloned()
-            )))
-            .await
+        assert_eq!(
+            uses.readable_unchanged("root.usda", "root-content", |path| std::future::ready(
+                Ok::<_, ()>(addresses.get(&path).cloned())
+            ))
+            .await,
+            Ok(true)
         );
         // The root remains readable and the cached image remains present. Revoked
         // child authority still invalidates the cache hit, including a warm gallery.
-        assert!(
-            !uses
-                .readable_unchanged(|path| std::future::ready(if path.starts_with("library/") {
-                    Err(())
-                } else {
-                    Ok(addresses.get(&path).cloned())
-                }))
-                .await
+        assert_eq!(
+            uses.readable_unchanged("root.usda", "root-content", |_| std::future::ready(Err(())))
+                .await,
+            Err(())
         );
-        assert!(
-            !uses
-                .readable_unchanged(|path| std::future::ready(Ok::<_, ()>(
-                    if path.starts_with("library/") {
-                        None
-                    } else {
-                        addresses.get(&path).cloned()
-                    }
-                )))
-                .await
+        assert_eq!(
+            uses.readable_unchanged("root.usda", "root-content", |_| std::future::ready(Ok::<
+                _,
+                (),
+            >(
+                None
+            )))
+            .await,
+            Ok(false)
         );
-        assert!(
-            !uses
-                .readable_unchanged(|path| std::future::ready(Ok::<_, ()>(Some(
-                    if path.starts_with("library/") {
-                        "changed".into()
-                    } else {
-                        "root-content".into()
-                    }
-                ))))
-                .await
+        assert_eq!(
+            uses.readable_unchanged("root.usda", "root-content", |_| std::future::ready(Ok::<
+                _,
+                (),
+            >(
+                Some("changed".into())
+            )))
+            .await,
+            Ok(false)
         );
         // A cache entry from an older partial composition cannot become a complete preview.
         let partial = Uses::of(
@@ -462,12 +756,13 @@ mod tests {
             vec!["library/missing.usda".into()],
             &addresses,
         );
-        assert!(
-            !partial
-                .readable_unchanged(|path| std::future::ready(Ok::<_, ()>(
-                    addresses.get(&path).cloned()
-                )))
-                .await
+        assert_eq!(
+            partial
+                .readable_unchanged("root.usda", "root-content", |path| std::future::ready(
+                    Ok::<_, ()>(addresses.get(&path).cloned())
+                ))
+                .await,
+            Ok(false)
         );
     }
 
@@ -479,9 +774,57 @@ mod tests {
     }
 
     #[test]
-    fn a_package_is_kept_by_its_content_and_a_layered_stage_by_its_branch_too() {
-        assert_eq!(key(&probe("r1"), "a/a.usdz"), key(&probe("r2"), "a/a.USDZ"));
-        assert_ne!(key(&probe("r1"), "a/a.usd"), key(&probe("r2"), "a/a.usd"));
+    fn equal_root_bytes_at_different_origins_share_only_package_pictures() {
+        let repo = RepositoryId::parse("repo").unwrap();
+        let other = RepositoryId::parse("other").unwrap();
+        let first = probe("r1");
+        let second = probe("r2");
+        assert_eq!(
+            key(&repo, &first, "a/root.usdz"),
+            key(&other, &second, "b/root.USDZ")
+        );
+        let layer = key(&repo, &first, "a/root.usda");
+        // Both roots can hold the very same relative reference, e.g. @./geometry.usda@.
+        assert_ne!(layer, key(&repo, &first, "b/root.usda"));
+        assert_ne!(layer, key(&other, &first, "a/root.usda"));
+        assert_ne!(layer, key(&repo, &second, "a/root.usda"));
+    }
+
+    #[tokio::test]
+    async fn only_identical_probe_sources_coalesce_within_one_request() {
+        let cache = ProbeCache::default();
+        let repo = RepositoryId::parse("repo").unwrap();
+        let first = BranchName::parse("@first").unwrap();
+        let second = BranchName::parse("@second").unwrap();
+        let source = (repo.clone(), first, "relative/layer.usda".to_owned());
+        let denied = async {
+            tokio::task::yield_now().await;
+            Err(HubError::Answered {
+                status: reqwest::StatusCode::FORBIDDEN,
+                problem: Default::default(),
+            })
+        };
+        let (a, b) = tokio::join!(
+            cache.read(source.clone(), denied),
+            cache.read(source.clone(), async {
+                panic!("a duplicate probe must wait for the first")
+            }),
+        );
+        assert!(Arc::ptr_eq(&a.unwrap_err(), &b.unwrap_err()));
+        let next = (repo, second, "relative/layer.usda".to_owned());
+        assert_eq!(
+            cache.read(next, async { Ok(probe("r2")) }).await.unwrap(),
+            probe("r2")
+        );
+        assert_eq!(cache.requested.load(Ordering::Relaxed), 3);
+        assert_eq!(cache.probes.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            ProbeCache::default()
+                .read(source, async { Ok(probe("r1")) })
+                .await
+                .unwrap(),
+            probe("r1")
+        );
     }
 
     #[test]
@@ -502,9 +845,17 @@ mod tests {
     async fn a_failure_is_left_for_a_while() {
         let folder = tempfile::tempdir().unwrap();
         let thumbnails = Thumbnails::new(folder.path().to_owned()).unwrap();
-        assert!(!thumbnails.failed_lately("k").await);
+        assert_eq!(thumbnails.failed_lately("k").await, None);
         std::fs::write(thumbnails.failed_path("k"), b"").unwrap();
-        assert!(thumbnails.failed_lately("k").await);
+        assert_eq!(
+            thumbnails.failed_lately("k").await,
+            Some(ThumbnailUnavailable::RenderFailed)
+        );
+        std::fs::write(thumbnails.failed_path("k"), b"no_visible_geometry").unwrap();
+        assert_eq!(
+            thumbnails.failed_lately("k").await,
+            Some(ThumbnailUnavailable::NoVisibleGeometry)
+        );
     }
 
     #[tokio::test]

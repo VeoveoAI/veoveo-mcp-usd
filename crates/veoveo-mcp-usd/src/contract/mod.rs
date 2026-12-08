@@ -13,7 +13,8 @@ pub use permissions::{UsdPermission, UsdScope};
 pub use resource::{UsdDocument, UsdResource, UsdResourceError};
 pub use stages::{
     DEFAULT_BRANCH, InspectStageRequest, ListScenesRequest, MAX_LISTED, RENDERED_FORMAT,
-    RenderCamera, RenderStageRequest, RenderedStage, RepositorySummary, STAGE_FORMAT, Scene,
-    SceneListing, StageReport, StageThumbnail, ThumbnailRequest, ThumbnailSize, TypeCount,
-    VariantChoice, VariantSetReport,
+    ReadyThumbnail, RenderCamera, RenderStageRequest, RenderedStage, RepositorySummary,
+    STAGE_FORMAT, Scene, SceneListing, StageReport, StageThumbnail, StageThumbnails,
+    ThumbnailRequest, ThumbnailSize, ThumbnailStage, ThumbnailStatus, ThumbnailUnavailable,
+    ThumbnailsRequest, TypeCount, VariantChoice, VariantSetReport,
 };

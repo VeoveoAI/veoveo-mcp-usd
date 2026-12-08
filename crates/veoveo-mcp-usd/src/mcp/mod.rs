@@ -6,7 +6,10 @@ mod tasks;
 
 use futures::StreamExt as _;
 use rmcp::{ErrorData as McpError, RoleServer, model::ClientCapabilities, service::RequestContext};
-use std::sync::{Arc, LazyLock};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Instant,
+};
 use usd_bevy::instance::UsdInstanceOverrides;
 use veoveo_hub_sdk::{
     apps::{AppHtml, AppUri, UiVisibility},
@@ -21,7 +24,8 @@ use crate::{
     contract::{
         BranchName, DEFAULT_BRANCH, InspectStageRequest, ListScenesRequest, RenderStageRequest,
         RenderedStage, RepositorySummary, Scene, SceneListing, StagePath, StageReport,
-        StageThumbnail, ThumbnailRequest, UsdPermission,
+        StageThumbnail, StageThumbnails, ThumbnailRequest, ThumbnailSize, ThumbnailsRequest,
+        UsdPermission,
     },
     hub::{Hub, HubError, Reader},
     stage::{self, Scope, StageError},
@@ -78,6 +82,8 @@ const MOST_ON_A_PAGE: u32 = 120;
 const READS_AT_ONCE: usize = 8;
 /// The most base64 one page answers. A page's other pictures are asked for afterwards.
 const MOST_PAGE_BYTES: usize = 3 * 1024 * 1024;
+/// One visible batch in the shared gallery.
+const MOST_THUMBNAILS: usize = 24;
 
 impl UsdMcp {
     pub fn new(hub: Hub, app: AppHtml, thumbnails: Thumbnails) -> Self {
@@ -101,6 +107,7 @@ impl UsdMcp {
         request: ListScenesRequest,
         context: RequestContext<RoleServer>,
     ) -> Result<SceneListing, ToolError> {
+        let started = Instant::now();
         let reader = self.reader(&context)?;
         let branch = match request.branch {
             Some(branch) => branch,
@@ -180,13 +187,21 @@ impl UsdMcp {
                 .as_ref()
                 .map(|owner| &owner.id)
                 .or(repository.as_ref());
-            let picture = match source_repository {
-                Some(repository) => {
+            let picture = match (request.metadata_only, source_repository) {
+                (false, Some(repository)) => {
                     self.thumbnails
-                        .ready(&reader, repository, &branch, &scene.path)
+                        .ready(
+                            &reader,
+                            &ThumbnailRequest {
+                                repository: repository.clone(),
+                                branch: branch.clone(),
+                                path: path.clone(),
+                                size: ThumbnailSize::Small,
+                            },
+                        )
                         .await
                 }
-                None => None,
+                _ => None,
             }
             .filter(|picture| {
                 let bytes = picture.data.as_ref().map_or(0, String::len);
@@ -203,6 +218,14 @@ impl UsdMcp {
             });
         }
         let end = offset.saturating_add(limit);
+        tracing::info!(
+            metadata_only = request.metadata_only,
+            repositories = gathered.len(),
+            scenes = scenes.len(),
+            base64_bytes = MOST_PAGE_BYTES - left,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "usd scene listing"
+        );
         Ok(SceneListing {
             repositories: vec![],
             repository,
@@ -298,6 +321,25 @@ impl UsdMcp {
             .map_err(|error| refused("reading the stage", error))
     }
 
+    async fn thumbnails(
+        &self,
+        request: ThumbnailsRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<StageThumbnails, ToolError> {
+        if request.stages.len() > MOST_THUMBNAILS {
+            return Err(ToolError::Rejected(format!(
+                "at most {MOST_THUMBNAILS} stages fit a thumbnail request"
+            )));
+        }
+        let reader = self.reader(&context)?;
+        Ok(StageThumbnails {
+            thumbnails: self
+                .thumbnails
+                .ready_batch(&reader, request.stages, request.size, MOST_PAGE_BYTES)
+                .await,
+        })
+    }
+
     async fn render_stage(
         &self,
         _: RenderStageRequest,
@@ -333,7 +375,7 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
         .public_route(VIEWER_ROUTE, 1, VIEWER_REQUESTS_PER_MINUTE)
         .viewer(&VIEWER_EXTENSIONS, VIEWER_ROUTE)
         .tool::<ListScenesRequest, _, _>(
-            "List the Lore repositories you can read or, given a `repository`, its scenes on a branch, at any depth: each folder with exactly one stage in it or a stage named for it, and any other stage. `all` lists every repository's scenes. Pages of at most 120, with `search` on their names.",
+            "List the Lore repositories you can read or, given a `repository`, its scenes on a branch, at any depth: each folder with exactly one stage in it or a stage named for it, and any other stage. `all` lists every repository's scenes. Pages of at most 120, with `search` on their names. `metadata_only` skips picture checks.",
             policy(UsdPermission::StagesRead),
             |domain, request, context| async move { domain.list_scenes(request, context).await },
         )
@@ -352,6 +394,11 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
             policy(UsdPermission::StagesRead),
             |domain, request, context| async move { domain.thumbnail(request, context).await },
         )
+        .tool::<ThumbnailsRequest, _, _>(
+            "Check the readiness of pictures for up to 24 stages. Returns one result per stage in the same order. A pending result can be requested from thumbnail.",
+            policy(UsdPermission::StagesRead),
+            |domain, request, context| async move { domain.thumbnails(request, context).await },
+        )
         .app(
             AppBuilder::new(app(), APP_NAME)
                 .title(APP_TITLE)
@@ -360,7 +407,7 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
                 .reader(|domain: UsdMcp, _| async move { Ok(domain.app.clone()) }),
         )
         .app_tools(&app(), &[ListScenesRequest::TOOL], &[UiVisibility::Model, UiVisibility::App])
-        .app_tools(&app(), &[ThumbnailRequest::TOOL], &[UiVisibility::App])
+        .app_tools(&app(), &[ThumbnailRequest::TOOL, ThumbnailsRequest::TOOL], &[UiVisibility::App])
         .build()
 });
 
