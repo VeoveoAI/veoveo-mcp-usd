@@ -453,8 +453,14 @@ impl Thumbnails {
         let Ok(uses) = serde_json::from_slice::<Uses>(&noted) else {
             return Ok(None);
         };
-        if package(root) && uses.files.len() != 1 {
-            return Ok(None);
+        if package(root) {
+            return if uses.key == key(&request.repository, probe, root)
+                && uses.self_contained(&probe.address)
+            {
+                Ok(self.kept(&uses.key, request.size).await)
+            } else {
+                Ok(None)
+            };
         }
         if uses.readable_unchanged(root, &probe.address, read).await? {
             return Ok(self.kept(&uses.key, request.size).await);
@@ -465,7 +471,7 @@ impl Thumbnails {
     /// What a stage's picture depends on, by the stage's content.
     fn uses_path(&self, repository: &RepositoryId, probe: &Probe, path: &str) -> PathBuf {
         let name = if package(path) {
-            checksum([RECIPE, &probe.address, path])
+            key(repository, probe, path)
         } else {
             checksum([RECIPE, "layered", repository.as_str(), path, &probe.address])
         };
@@ -661,6 +667,11 @@ impl Uses {
         }
     }
 
+    fn self_contained(&self, address: &str) -> bool {
+        self.files.len() == 1
+            && self.files.values().next().and_then(Option::as_deref) == Some(address)
+    }
+
     async fn readable_unchanged<F, Fut, E>(
         &self,
         root: &str,
@@ -694,7 +705,7 @@ impl Uses {
 /// self-contained package, from the branch's tip too, since a layer it names may have changed.
 fn key(repository: &RepositoryId, probe: &Probe, path: &str) -> String {
     if package(path) {
-        return checksum([RECIPE, &probe.address]);
+        return checksum([RECIPE, "self-contained-package", &probe.address]);
     }
     checksum([
         RECIPE,
@@ -854,6 +865,45 @@ mod tests {
         assert_ne!(layer, key(&repo, &first, "b/root.usda"));
         assert_ne!(layer, key(&other, &first, "a/root.usda"));
         assert_ne!(layer, key(&repo, &second, "a/root.usda"));
+    }
+
+    #[tokio::test]
+    async fn aliases_reuse_a_package_only_after_a_self_contained_draw() {
+        let folder = tempfile::tempdir().unwrap();
+        let thumbnails = Thumbnails::new(folder.path().to_owned()).unwrap();
+        let first = RepositoryId::parse("first").unwrap();
+        let other = RepositoryId::parse("other").unwrap();
+        let original = probe("r1");
+        let alias = probe("r2");
+        let original_path = "a/scene.usdz";
+        let alias_path = "b/copy.USDZ";
+        let picture = key(&first, &original, original_path);
+        let manifest = thumbnails.uses_path(&first, &original, original_path);
+        assert_eq!(manifest, thumbnails.uses_path(&other, &alias, alias_path));
+        let mut uses = Uses {
+            key: picture.clone(),
+            files: BTreeMap::from([(original_path.to_owned(), Some(original.address.clone()))]),
+        };
+        let request = ThumbnailRequest {
+            repository: other,
+            branch: BranchName::parse("@alias").unwrap(),
+            path: StagePath::parse(alias_path).unwrap(),
+            size: ThumbnailSize::Small,
+        };
+        std::fs::write(thumbnails.path(&picture, request.size), b"fixture picture").unwrap();
+        std::fs::write(&manifest, serde_json::to_vec(&uses).unwrap()).unwrap();
+        let no_external_reads =
+            |_| async { panic!("a self-contained package needs no additional content reads") };
+        let ready: Result<Option<StageThumbnail>, HubError> =
+            thumbnails.reuse(&request, &alias, no_external_reads).await;
+        assert!(ready.unwrap().is_some());
+
+        uses.files
+            .insert("a/shared.usda".to_owned(), Some("external".to_owned()));
+        std::fs::write(&manifest, serde_json::to_vec(&uses).unwrap()).unwrap();
+        let ready: Result<Option<StageThumbnail>, HubError> =
+            thumbnails.reuse(&request, &alias, no_external_reads).await;
+        assert!(ready.unwrap().is_none());
     }
 
     #[tokio::test]
