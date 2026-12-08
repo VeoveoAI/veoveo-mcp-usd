@@ -43,6 +43,8 @@ pub enum HubError {
     },
     #[error("the Hub's answer is not what the server reads: {0}")]
     Decode(#[from] serde_json::Error),
+    #[error("the file exceeds the byte limit")]
+    BodyLimit,
 }
 
 impl HubError {
@@ -191,6 +193,10 @@ pub struct Reader {
 }
 
 impl Hub {
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     pub fn new(issuer: &url::Url, http: reqwest::Client) -> anyhow::Result<Self> {
         anyhow::ensure!(
             issuer.has_host() && !issuer.cannot_be_a_base(),
@@ -356,9 +362,30 @@ impl Reader {
         branch: &BranchName,
         path: &str,
     ) -> Result<File, HubError> {
+        self.file_with_limit(repository, branch, path, None).await
+    }
+
+    pub(crate) async fn bounded_file(
+        &self,
+        repository: &RepositoryId,
+        branch: &BranchName,
+        path: &str,
+        limit: usize,
+    ) -> Result<File, HubError> {
+        self.file_with_limit(repository, branch, path, Some(limit))
+            .await
+    }
+
+    async fn file_with_limit(
+        &self,
+        repository: &RepositoryId,
+        branch: &BranchName,
+        path: &str,
+        limit: Option<usize>,
+    ) -> Result<File, HubError> {
         let url = self.hub.files_route(repository, branch, path.split('/'));
         let bearer = self.client.hub_bearer().await?;
-        let response = read(|| {
+        let mut response = read(|| {
             self.hub
                 .http
                 .get(url.clone())
@@ -384,8 +411,26 @@ impl Reader {
         };
         let address = header(ETAG.as_str()).unwrap_or_default();
         let revision = header(REVISION);
+        let bytes = if let Some(limit) = limit {
+            if response
+                .content_length()
+                .is_some_and(|length| length > limit as u64)
+            {
+                return Err(HubError::BodyLimit);
+            }
+            let mut bytes = bytes::BytesMut::new();
+            while let Some(chunk) = response.chunk().await? {
+                if chunk.len() > limit - bytes.len() {
+                    return Err(HubError::BodyLimit);
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            bytes.freeze()
+        } else {
+            response.bytes().await?
+        };
         Ok(File {
-            bytes: response.bytes().await?,
+            bytes,
             address,
             revision,
         })

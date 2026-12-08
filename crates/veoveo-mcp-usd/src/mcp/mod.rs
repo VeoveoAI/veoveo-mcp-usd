@@ -18,14 +18,18 @@ use veoveo_hub_sdk::{
     hosting::{AppBuilder, ClientContext, DomainServer, RoutePolicy, Routes, ToolError},
     server_contract::McpServerSetup,
 };
-use veoveo_mcp_artifact::contract::ArtifactPermission;
+use veoveo_mcp_artifact::{
+    client::ArtifactClient,
+    contract::{ArtifactId, ArtifactPermission},
+};
 
 use crate::{
     contract::{
         BranchName, DEFAULT_BRANCH, InspectStageRequest, ListScenesRequest,
         PreviewThumbnailRequest, ReadyThumbnail, RenderStageRequest, RenderedStage,
         RepositorySummary, Scene, SceneListing, StagePath, StageReport, StageThumbnail,
-        StageThumbnails, ThumbnailRequest, ThumbnailSize, ThumbnailsRequest, UsdPermission,
+        StageThumbnails, ThumbnailPackageRequest, ThumbnailRequest, ThumbnailSize,
+        ThumbnailsRequest, UsdPermission,
     },
     hub::{Hub, HubError, Reader},
     stage::{self, Scope, StageError},
@@ -284,6 +288,7 @@ impl UsdMcp {
                     .inspect(|rest| left = *rest)
                     .is_some()
             });
+            let authored_cover = browser_catalog && held.has_authored_cover(&path);
             scenes.push(Scene {
                 name: scene.name.clone(),
                 path,
@@ -297,6 +302,7 @@ impl UsdMcp {
                 },
                 layer,
                 indexing,
+                authored_cover,
             });
         }
         let end = offset.saturating_add(limit);
@@ -429,10 +435,29 @@ impl UsdMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadyThumbnail, ToolError> {
         let reader = self.reader(&context)?;
+        let authored_cover = request.stage.authored_cover;
         self.thumbnails
-            .preview(&reader, &request.stage.thumbnail(request.size))
+            .preview(
+                &reader,
+                &request.stage.thumbnail(request.size),
+                authored_cover,
+            )
             .await
             .map_err(|error| refused("reading the stage", error))
+    }
+
+    async fn thumbnail_package(
+        &self,
+        request: ThumbnailPackageRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<StageThumbnail, ToolError> {
+        let id = ArtifactId::parse(request.artifact_id)
+            .map_err(|error| ToolError::Rejected(error.to_string()))?;
+        let client = ArtifactClient::new(context.client()?, self.hub.http().clone());
+        self.thumbnails
+            .artifact_package(&client, id, request.size)
+            .await
+            .map_err(|error| ToolError::Rejected(error.to_string()))
     }
 
     async fn render_stage(
@@ -498,6 +523,11 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
             "Draw a preview of one USD stage and report its availability.",
             policy(UsdPermission::StagesRead),
             |domain, request, context| async move { domain.preview_thumbnail(request, context).await },
+        )
+        .tool::<ThumbnailPackageRequest, _, _>(
+            "Draw a thumbnail of a self-contained USDZ stored in Artifact, under the caller's current grant.",
+            policy(UsdPermission::StagesRead),
+            |domain, request, context| async move { domain.thumbnail_package(request, context).await },
         )
         .app(
             AppBuilder::new(app(), APP_NAME)

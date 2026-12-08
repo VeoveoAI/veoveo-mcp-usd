@@ -42,7 +42,7 @@ port         8806
 
 | Standard or protocol | Implemented profile |
 |---|---|
-| [Model Context Protocol](https://modelcontextprotocol.io/specification/) | Version `2026-07-28`, JSON-RPC 2.0 over Streamable HTTP, under the hosted MCP contract `https://veoveo.ai/contracts/hosted-mcp` that `veoveo-hub-sdk` fb79f3f implements over rmcp 3.11.0. The server exposes six tools, one of them a Task, one App, the documents and contract resources, typed structured content and one skill. |
+| [Model Context Protocol](https://modelcontextprotocol.io/specification/) | Version `2026-07-28`, JSON-RPC 2.0 over Streamable HTTP, under the hosted MCP contract `https://veoveo.ai/contracts/hosted-mcp` that `veoveo-hub-sdk` fb79f3f implements over rmcp 3.11.0. The server exposes seven tools, one of them a Task, one App, the documents and contract resources, typed structured content and one skill. |
 | [MCP Tasks extension](https://github.com/modelcontextprotocol/ext-tasks) | `render_stage` runs as a durable Task in core's Task runtime, through the SDK's adapter. |
 | [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) `2026-01-26` | `ui://usd/scenes`, in the host's ordinary frame, through the bridge. |
 | [MCP Skills extension](https://github.com/modelcontextprotocol/ext-skills) `io.modelcontextprotocol/skills`, SEP-2640, and the [Agent Skills](https://agentskills.io/specification) format | The skills under `skills/`, embedded at build time and served at `skill://usd/{name}/{path}` through the SDK; see [Skills](#skills) |
@@ -69,6 +69,7 @@ The server answers these questions for a caller:
 | Tool, for Apps and servers | `thumbnail` | `usd.stages.read` | `StageThumbnail`: a JPEG of a stage in base64, `small`, 480 pixels wide, or `large`, 1280, or none when it cannot be drawn |
 | Tool, for Apps | `thumbnails` | `usd.stages.read` | `StageThumbnails`: the readiness of up to 24 stages in request order, with a JPEG for each authorized cache hit that fits the response |
 | Tool, for Apps | `preview_thumbnail` | `usd.stages.read` | A single draw result with a picture or a specific unavailable or retryable state |
+| Tool, for Thumb | `thumbnail_package` | `usd.stages.read` | A picture of a self-contained USDZ in Artifact, under the caller's Artifact grant |
 | App | `ui://usd/scenes` | `usd.stages.read` | The scene browser |
 | Public route | `/usd/viewer/` | None; it holds only the viewer's published files | The viewer, for `usd`, `usda`, `usdc` and `usdz` |
 | Resource | `usd://docs`, `usd://docs/{doc_id}`, `usd://contract` | `usd.stages.read` | The embedded documents and the contract declaration |
@@ -144,7 +145,13 @@ are in the package. A package that needs external contributors has no gallery pi
 Calls for one stage wait for one draw. Four stages draw at once, each with
 a 180-second child-process limit. A composition that the renderer determined has no
 visible geometry is recorded for an hour. A transient read or render error can be
-retried. Thumbnails need no Artifact and add nothing to a person's library.
+retried. Thumbnails add nothing to a person's library.
+
+`thumbnail_package` uses the same renderer for an immutable USDZ in Artifact.
+Every call reads the artifact record as the current caller before using a kept
+picture. A miss reads at most 128 MiB through the caller's signed download and
+validates that the package supplies its own composition. The cache key names the
+artifact and renderer recipe. Signed transfer details remain within the client.
 
 ### The Scene Browser
 
@@ -166,6 +173,11 @@ server diagnostics measure listing, readiness and actual draws separately.
 The single preview draw reports missing dependencies and geometry-free stages
 when the renderer or composition establishes them. The ordinary `thumbnail`
 tool retains its original picture-or-empty result.
+The browser prefers a listed authored PNG at
+`.thumbs/{stage_stem}_thumbnail.png` beside the stage. The root and the
+picture must both be readable at the listed revision. The picture is locally
+decoded under byte and pixel limits and re-encoded in the gallery's sizes.
+A stage without a readable authored picture uses the renderer.
 
 The browser's catalog identifies composed roots and standalone stages. It
 reads the repository's authored SimReady root declarations and walks local

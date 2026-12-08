@@ -6,7 +6,7 @@
 mod catalog;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
@@ -14,8 +14,9 @@ use std::{
 use tokio::sync::Semaphore;
 
 use crate::{
-    contract::{BranchName, RepositoryId},
+    contract::{BranchName, RepositoryId, StagePath},
     hub::{EntryKind, HubError, Reader, TreeEntry},
+    thumbnail::{cover_path, is_cover_path},
 };
 
 const STAGES: [&str; 4] = ["usd", "usda", "usdc", "usdz"];
@@ -45,6 +46,7 @@ pub struct Found {
 pub struct RepositoryScenes {
     pub revision: Option<String>,
     pub scenes: Vec<Found>,
+    authored_covers: HashSet<String>,
     entries: Vec<TreeEntry>,
     catalog: Mutex<BrowserCatalog>,
 }
@@ -149,6 +151,11 @@ impl RepositoryScenes {
             }
         }
         scenes.sort_by_key(|scene| scene.path.to_lowercase());
+        let authored_covers = entries
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::File && is_cover_path(&entry.path))
+            .map(|entry| entry.path.clone())
+            .collect();
         let entries: Vec<_> = entries
             .into_iter()
             .filter(|entry| {
@@ -162,6 +169,7 @@ impl RepositoryScenes {
         Self {
             revision,
             scenes,
+            authored_covers,
             entries,
             catalog: Mutex::new(BrowserCatalog {
                 items: items.into(),
@@ -172,6 +180,10 @@ impl RepositoryScenes {
                 follow: pending,
             }),
         }
+    }
+
+    pub(crate) fn has_authored_cover(&self, stage: &StagePath) -> bool {
+        self.authored_covers.contains(&cover_path(stage))
     }
 
     pub(crate) fn catalog(

@@ -1,7 +1,9 @@
 // List scene metadata first and check thumbnails as their cards come into view.
 veoveoGallery((ui) => {
   const BRANCH = "main";
-  const sourceOf = ({ repository, branch, path }) => ({ repository, branch, path });
+  const sourceOf = ({ repository, branch, path, authoredCover }) => ({
+    repository, branch, path, ...(authoredCover ? { authored_cover: true } : {}),
+  });
   const keyOf = ({ repository, branch, path }) => `${repository}\0${branch}\0${path}`;
   const parentOf = (path) => path.split("/").slice(0, -1).join("/");
   const viewUrl = ({ repository, branch, path }) => {
@@ -19,6 +21,7 @@ veoveoGallery((ui) => {
       kind: "scene",
       badge: scene.layer ? "Layer" : "",
       deferPreview: scene.indexing,
+      authoredCover: scene.authoredCover,
       group: scene.repository.name,
       about: [context, ui.size(scene.size)].filter(Boolean).join(" · "),
       fields: { repository: scene.repository, branch: BRANCH, revision, path, size: scene.size },

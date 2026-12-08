@@ -2,6 +2,11 @@
 //! it was drawn from. Every cache response probes the root and contributing files as the caller,
 //! so a root grant cannot expose a separately owned linked layer from a warm cache. What is kept is only
 //! a small picture of a stage, under a name its content decides, and any of it can be drawn again.
+mod authored;
+mod package;
+
+pub(crate) use authored::{cover_path, is_cover_path};
+
 use std::{
     borrow::Borrow,
     collections::{BTreeMap, HashMap},
@@ -83,7 +88,7 @@ impl Thumbnails {
     ) -> Result<StageThumbnail, HubError> {
         let ReadyThumbnail {
             media_type, data, ..
-        } = self.preview(reader, request).await?;
+        } = self.preview(reader, request, false).await?;
         Ok(StageThumbnail { media_type, data })
     }
 
@@ -91,6 +96,7 @@ impl Thumbnails {
         &self,
         reader: &Reader,
         request: &ThumbnailRequest,
+        authored_cover: bool,
     ) -> Result<ReadyThumbnail, HubError> {
         let started = Instant::now();
         let probe = reader
@@ -99,6 +105,14 @@ impl Thumbnails {
         let Ok(branch) = frozen_source(&probe) else {
             return Ok(empty(ThumbnailStatus::Error));
         };
+        if authored_cover && let Ok(picture) = self.authored_cover(reader, request, &branch).await {
+            tracing::info!(
+                outcome = "authored_cover",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "usd thumbnail"
+            );
+            return Ok(ready_picture(picture));
+        }
         let key = key(&request.repository, &probe, request.path.as_str());
         if let Some(found) = self.picture(reader, request, &probe, &branch).await {
             tracing::info!(
@@ -262,8 +276,13 @@ impl Thumbnails {
             .map(|(index, stage)| {
                 let cache = &cache;
                 async move {
+                    let authored_cover = stage.authored_cover;
                     let request = stage.thumbnail(size);
-                    (index, self.ready_item(reader, cache, &request).await)
+                    (
+                        index,
+                        self.ready_item(reader, cache, &request, authored_cover)
+                            .await,
+                    )
                 }
             })
             .buffer_unordered(CONCURRENT_READY_CHECKS)
@@ -320,6 +339,7 @@ impl Thumbnails {
         reader: &Reader,
         cache: &ProbeCache,
         request: &ThumbnailRequest,
+        authored_cover: bool,
     ) -> ReadyThumbnail {
         let root = request.path.as_str();
         let Ok(probe) = self
@@ -332,6 +352,22 @@ impl Thumbnails {
             return empty(ThumbnailStatus::Error);
         };
         let branch = &branch;
+        if authored_cover
+            && let Ok(probe) = self
+                .cached_probe(
+                    reader,
+                    cache,
+                    &request.repository,
+                    branch,
+                    &cover_path(&request.path),
+                )
+                .await
+        {
+            return self
+                .ready_cover(&probe, request.size)
+                .await
+                .map_or_else(|| empty(ThumbnailStatus::Pending), ready_picture);
+        }
         let picture = self
             .reuse(request, &probe, |path| async move {
                 probe_address(
@@ -466,21 +502,7 @@ impl Thumbnails {
     ) -> anyhow::Result<u64> {
         let read: Vec<String> = gathered.files.keys().cloned().collect();
         let folder = tempfile::tempdir().context("making the picture's temporary folder")?;
-        let line = format!("start {}\n", folder.path().join(FRAME).display());
-        anyhow::ensure!(
-            line.split_whitespace().count() == 2,
-            "the temporary folder's path holds a space"
-        );
-        let drawn = work::draw_frame(
-            work::FrameUse::Thumbnail,
-            folder.path(),
-            gathered,
-            &line,
-            &[],
-            DRAW_TIMEOUT,
-            std::future::pending(),
-        )
-        .await?;
+        let drawn = draw_frame(folder.path(), gathered).await?;
         let small = self.path(key, ThumbnailSize::Small);
         let large = self.path(key, ThumbnailSize::Large);
         let output = drawn.output;
@@ -511,6 +533,24 @@ impl Thumbnails {
         .map_err(|error| anyhow!("{error}"))??;
         Ok(milliseconds)
     }
+}
+
+async fn draw_frame(folder: &Path, gathered: stage::Gathered) -> anyhow::Result<work::Drawn> {
+    let line = format!("start {}\n", folder.join(FRAME).display());
+    anyhow::ensure!(
+        line.split_whitespace().count() == 2,
+        "the temporary folder's path holds a space"
+    );
+    work::draw_frame(
+        work::FrameUse::Thumbnail,
+        folder,
+        gathered,
+        &line,
+        &[],
+        DRAW_TIMEOUT,
+        std::future::pending(),
+    )
+    .await
 }
 
 type ProbeKey = (RepositoryId, BranchName, String);
@@ -690,9 +730,17 @@ fn checksum<const N: usize>(parts: [&str; N]) -> String {
 /// Encodes the frame at `frame` into both pictures. Each appears whole, by a rename.
 fn keep(frame: &Path, small: &Path, large: &Path) -> anyhow::Result<()> {
     let image = image::open(frame).context("reading the rendered frame")?;
-    let reduced = image.thumbnail(SMALL_WIDTH, u32::MAX);
+    keep_image(&image, small, large)
+}
+
+fn keep_image(image: &image::DynamicImage, small: &Path, large: &Path) -> anyhow::Result<()> {
+    let reduced = image.thumbnail(SMALL_WIDTH, SMALL_WIDTH);
     write_jpeg(&reduced, small)?;
-    write_jpeg(&image, large)
+    if image.width() > 1280 || image.height() > 1280 {
+        write_jpeg(&image.thumbnail(1280, 1280), large)
+    } else {
+        write_jpeg(image, large)
+    }
 }
 
 fn write_jpeg(image: &image::DynamicImage, path: &Path) -> anyhow::Result<()> {

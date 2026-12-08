@@ -202,7 +202,7 @@ async fn read_declarations(
     .map(|entry| async move {
         let result = timeout_at(
             (Instant::now() + READ_TIME).min(deadline),
-            reader.file(repository, branch, &entry.path),
+            reader.bounded_file(repository, branch, &entry.path, MANIFEST_BYTES as usize),
         )
         .await
         .ok()
@@ -276,7 +276,10 @@ async fn read_edges(
         let found: Vec<_> = stream::iter(batch)
             .map(|path| async move {
                 let read = async {
-                    let file = reader.file(repository, branch, &path).await.ok()?;
+                    let file = reader
+                        .bounded_file(repository, branch, &path, LAYER_BYTES as usize)
+                        .await
+                        .ok()?;
                     let result = tokio::task::spawn_blocking(move || {
                         authored_arcs(Arc::from(&file.bytes[..]))
                     })

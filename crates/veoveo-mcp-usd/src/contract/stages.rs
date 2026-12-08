@@ -82,6 +82,9 @@ pub struct Scene {
     /// This repository's scene classification is still being checked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub indexing: bool,
+    /// The repository lists an authored companion picture for the browser to check.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authored_cover: bool,
 }
 
 /// What `list_scenes` answers: the repositories, or the scenes of one.
@@ -134,6 +137,17 @@ pub struct ThumbnailRequest {
     pub size: ThumbnailSize,
 }
 
+/// Ask for the thumbnail of an immutable USDZ in Artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[veoveo_hub_sdk::tool(provider = UsdProvider, output = StageThumbnail, name = "thumbnail_package")]
+pub struct ThumbnailPackageRequest {
+    /// Artifact's canonical UUIDv7 identifier, validated by Artifact's native type before a read.
+    pub artifact_id: String,
+    #[serde(default)]
+    pub size: ThumbnailSize,
+}
+
 /// A stage's picture, or none when it could not be drawn.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -154,6 +168,9 @@ pub struct ThumbnailStage {
     pub repository: RepositoryId,
     pub branch: BranchName,
     pub path: StagePath,
+    /// Check the stage's conventional authored cover before using the renderer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authored_cover: bool,
 }
 
 impl ThumbnailStage {

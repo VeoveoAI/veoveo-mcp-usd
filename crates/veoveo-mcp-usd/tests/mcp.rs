@@ -61,6 +61,7 @@ async fn tools_are_listed_with_their_permissions() {
                 "preview_thumbnail",
                 "render_stage",
                 "thumbnail",
+                "thumbnail_package",
                 "thumbnails"
             ]
         );
@@ -82,6 +83,7 @@ async fn tools_are_listed_with_their_permissions() {
                 "list_scenes",
                 "preview_thumbnail",
                 "thumbnail",
+                "thumbnail_package",
                 "thumbnails"
             ]
         );
