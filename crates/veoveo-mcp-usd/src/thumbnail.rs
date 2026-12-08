@@ -559,8 +559,8 @@ fn frozen_source(probe: &Probe) -> anyhow::Result<BranchName> {
 
 async fn address_now(
     reader: &Reader,
-    repository: &crate::contract::RepositoryId,
-    branch: &crate::contract::BranchName,
+    repository: &RepositoryId,
+    branch: &BranchName,
     path: &str,
 ) -> Result<Option<String>, HubError> {
     probe_address(reader.probe(repository, branch, path).await)
