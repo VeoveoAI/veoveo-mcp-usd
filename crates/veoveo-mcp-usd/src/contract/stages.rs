@@ -40,6 +40,9 @@ pub struct ListScenesRequest {
     /// Return the browser's scene catalog without checking for kept pictures.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub metadata_only: bool,
+    /// First-page small cache hits, at most eight, for an unfiltered metadata listing of all repositories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_previews: Option<u32>,
     /// Include supporting USD layers in the browser catalog.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_layers: bool,

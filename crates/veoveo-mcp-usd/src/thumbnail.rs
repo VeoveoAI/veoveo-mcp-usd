@@ -474,10 +474,7 @@ impl Thumbnails {
 
     async fn kept(&self, key: &str, size: ThumbnailSize) -> Option<StageThumbnail> {
         let bytes = tokio::fs::read(self.path(key, size)).await.ok()?;
-        Some(StageThumbnail {
-            media_type: Some(MEDIA_TYPE.to_owned()),
-            data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-        })
+        Some(cached_jpeg(bytes))
     }
 
     /// A new tip can use the same complete picture when every contributor is readable and unchanged.
@@ -646,6 +643,13 @@ fn empty(status: ThumbnailStatus) -> ReadyThumbnail {
         reason: None,
         media_type: None,
         data: None,
+    }
+}
+
+fn cached_jpeg(bytes: Vec<u8>) -> StageThumbnail {
+    StageThumbnail {
+        media_type: Some(MEDIA_TYPE.to_owned()),
+        data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
     }
 }
 

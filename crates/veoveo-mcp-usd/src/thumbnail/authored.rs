@@ -31,7 +31,7 @@ pub(crate) fn is_cover_path(path: &str) -> bool {
     })
 }
 
-fn key(address: &str) -> Option<String> {
+pub(super) fn key(address: &str) -> Option<String> {
     (!address.is_empty()).then(|| checksum([RECIPE, "authored-png-fit-v2", address]))
 }
 

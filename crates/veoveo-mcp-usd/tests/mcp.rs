@@ -164,6 +164,8 @@ async fn the_app_lists_scenes_through_the_bridge_and_opens_them_with_a_link() {
             "ui/initialize",
             "list_scenes",
             "metadata_only: true",
+            "asked.ready_previews = 8",
+            "pictures: scenes.flatMap",
             "thumbnails",
             "preview_thumbnail",
             "All USD layers",

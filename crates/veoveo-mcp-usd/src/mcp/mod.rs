@@ -7,6 +7,7 @@ mod tasks;
 use futures::StreamExt as _;
 use rmcp::{ErrorData as McpError, RoleServer, model::ClientCapabilities, service::RequestContext};
 use std::{
+    collections::HashMap,
     sync::{Arc, LazyLock},
     time::Instant,
 };
@@ -76,7 +77,7 @@ pub struct UsdMcp {
     scenes: Scenes,
 }
 
-use crate::scenes::{RepositoryScenes, Scenes};
+use crate::scenes::{CatalogPage, Found, RepositoryScenes, Scenes};
 
 /// How many scenes a page holds unless asked.
 const PAGE: u32 = 60;
@@ -88,6 +89,68 @@ const READS_AT_ONCE: usize = 8;
 const MOST_PAGE_BYTES: usize = 3 * 1024 * 1024;
 /// One visible batch in the shared gallery.
 const MOST_THUMBNAILS: usize = 24;
+/// The seed is a small head start. The browser measures the viewport for all further work.
+const INITIAL_PREVIEWS: usize = 8;
+
+fn initial_preview_count(request: &ListScenesRequest) -> usize {
+    if request.metadata_only
+        && request.all
+        && !request.include_layers
+        && request.repository.is_none()
+        && request.path.is_none()
+        && request.cursor.is_none()
+        && request.search.is_none()
+    {
+        request
+            .ready_previews
+            .unwrap_or_default()
+            .min(INITIAL_PREVIEWS as u32) as usize
+    } else {
+        0
+    }
+}
+
+type SceneRow<'a> = (usize, &'a Found, bool);
+
+fn browser_rows<'a>(
+    projections: &'a [Option<CatalogPage>],
+    exact: Option<&StagePath>,
+    include_layers: bool,
+    holds: impl Fn(&str) -> bool,
+) -> Vec<SceneRow<'a>> {
+    projections
+        .iter()
+        .enumerate()
+        .flat_map(|(index, page)| {
+            let holds = &holds;
+            page.iter().flat_map(move |page| {
+                page.items.iter().filter_map(move |entry| {
+                    let matches = exact.map_or_else(
+                        || {
+                            (include_layers || !entry.layer)
+                                && (holds(&entry.found.name) || holds(&entry.found.path))
+                        },
+                        |path| entry.found.path == path.as_str(),
+                    );
+                    matches.then_some((index, &entry.found, entry.layer))
+                })
+            })
+        })
+        .collect()
+}
+
+fn page_indexing(
+    page: &[SceneRow<'_>],
+    mut scan: impl FnMut(usize) -> bool,
+) -> HashMap<usize, bool> {
+    let mut indexing = HashMap::new();
+    for &(repository, _, _) in page {
+        indexing
+            .entry(repository)
+            .or_insert_with(|| scan(repository));
+    }
+    indexing
+}
 
 impl UsdMcp {
     pub fn new(hub: Hub, app: AppHtml, thumbnails: Thumbnails) -> Self {
@@ -118,6 +181,7 @@ impl UsdMcp {
                 "a stage path needs a repository".into(),
             ));
         }
+        let initial = initial_preview_count(&request);
         let browser_catalog =
             request.metadata_only || request.include_layers || request.path.is_some();
         let branch = match request.branch {
@@ -201,53 +265,53 @@ impl UsdMcp {
                         .as_ref()
                         .map(|owner| &owner.id)
                         .or(repository.as_ref());
-                    source.map(|source| held.catalog(&reader, source, request.path.is_none()))
+                    source.map(|source| held.catalog(&reader, source, false))
                 })
                 .collect::<Vec<_>>()
         });
-        let indexing = projections
-            .as_ref()
-            .is_some_and(|pages| pages.iter().flatten().any(|page| page.indexing));
         let matching: Vec<_> = if let Some(projections) = &projections {
-            let exact = request.path.as_ref();
-            let include_layers = request.include_layers;
-            let holds = &holds;
-            gathered
-                .iter()
-                .zip(projections)
-                .flat_map(|((owner, held), page)| {
-                    page.iter().flat_map(move |page| {
-                        page.items
-                            .iter()
-                            .filter(move |entry| {
-                                if let Some(path) = exact {
-                                    return entry.found.path == path.as_str();
-                                }
-                                (include_layers || !entry.layer)
-                                    && (holds(&entry.found.name) || holds(&entry.found.path))
-                            })
-                            .map(move |entry| {
-                                (owner, held, &entry.found, entry.layer, page.indexing)
-                            })
-                    })
-                })
-                .collect()
+            browser_rows(
+                projections,
+                request.path.as_ref(),
+                request.include_layers,
+                holds,
+            )
         } else {
             gathered
                 .iter()
-                .flat_map(|(owner, held)| {
+                .enumerate()
+                .flat_map(|(index, (_, held))| {
                     held.scenes
                         .iter()
                         .filter(|scene| holds(&scene.name))
-                        .map(move |scene| (owner, held, scene, false, false))
+                        .map(move |scene| (index, scene, false))
                 })
                 .collect()
         };
         let total = matching.len();
         let page: Vec<_> = matching.into_iter().skip(offset).take(limit).collect();
+        let repos_indexing =
+            if let Some(projections) = projections.as_ref().filter(|_| request.path.is_none()) {
+                page_indexing(&page, |index| {
+                    let (owner, held) = &gathered[index];
+                    let source = owner
+                        .as_ref()
+                        .map(|owner| &owner.id)
+                        .or(repository.as_ref());
+                    let Some((source, snapshot)) = source.zip(projections[index].as_ref()) else {
+                        return false;
+                    };
+                    let now = held.catalog(&reader, source, true);
+                    now.indexing || !Arc::ptr_eq(&snapshot.items, &now.items)
+                })
+            } else {
+                HashMap::new()
+            };
+        let indexing = repos_indexing.values().any(|&indexing| indexing);
         let mut left = MOST_PAGE_BYTES;
         let mut scenes = Vec::with_capacity(page.len());
-        for (owner, held, scene, layer, indexing) in page {
+        for (index, scene, layer) in page {
+            let (owner, held) = &gathered[index];
             let Ok(path) = StagePath::parse(scene.path.as_str()) else {
                 continue;
             };
@@ -300,16 +364,26 @@ impl UsdMcp {
                     None
                 },
                 layer,
-                indexing,
+                indexing: repos_indexing.get(&index).copied().unwrap_or_default(),
                 authored_cover,
             });
         }
+        let (initial_ready, initial_bytes, initial_ms) = self
+            .thumbnails
+            .initial_pictures(&self.scenes, &mut scenes, initial)
+            .await;
         let end = offset.saturating_add(limit);
         tracing::info!(
             metadata_only = request.metadata_only,
             repositories = gathered.len(),
             scenes = scenes.len(),
+            page_catalogs = repos_indexing.len(),
+            indexing,
             base64_bytes = MOST_PAGE_BYTES - left,
+            initial_previews = initial,
+            initial_ready,
+            initial_bytes,
+            initial_ms,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "usd scene listing"
         );
@@ -324,8 +398,8 @@ impl UsdMcp {
         })
     }
 
-    /// Every repository's scenes: what was last known of one, which a person with a grant on it may
-    /// see, and the rest read now. What was last known is looked at again after the answer.
+    /// Show the known scenes of granted repositories and read the unknown ones first.
+    /// Known stale tips are refreshed in the background.
     async fn all_scenes(
         &self,
         reader: &Reader,
@@ -501,7 +575,7 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
         .public_route(VIEWER_ROUTE, 1, VIEWER_REQUESTS_PER_MINUTE)
         .viewer(&VIEWER_EXTENSIONS, VIEWER_ROUTE)
         .tool::<ListScenesRequest, _, _>(
-            "List the Lore repositories you can read or their USD scenes. `all` lists scenes across repositories. `metadata_only` returns the browser catalog without checking pictures, and `include_layers` also shows supporting layers. Use a repository and exact `path` to resolve one stage outside pagination.",
+            "List the Lore repositories you can read or their USD scenes. `all` lists scenes across repositories. `metadata_only` skips picture checks unless `ready_previews` requests a few already cached first-page pictures. `include_layers` also shows supporting layers. Use a repository and exact `path` to resolve one stage outside pagination.",
             policy(UsdPermission::StagesRead),
             |domain, request, context| async move { domain.list_scenes(request, context).await },
         )
@@ -559,6 +633,9 @@ impl DomainServer for UsdMcp {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::scenes::CatalogEntry;
+
     #[test]
     fn the_setup_and_documents_admit() {
         std::sync::LazyLock::force(&super::SERVER_SETUP);
@@ -573,5 +650,93 @@ mod tests {
         let viewer = surfaces.viewer.expect("the viewer");
         assert_eq!(viewer.route.as_str(), "/usd/viewer/");
         assert_eq!(viewer.extensions.len(), 4);
+    }
+    fn provisional(paths: &[&str]) -> CatalogPage {
+        CatalogPage {
+            items: paths
+                .iter()
+                .map(|path| CatalogEntry {
+                    found: Found {
+                        name: (*path).to_owned(),
+                        path: (*path).to_owned(),
+                        size: None,
+                        address: "fixture".to_owned(),
+                    },
+                    layer: false,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            indexing: false,
+        }
+    }
+
+    #[test]
+    fn only_repositories_on_the_requested_page_start_catalog_work() {
+        let projections = vec![
+            Some(provisional(&["a.usda", "b.usda"])),
+            Some(provisional(&["secondary.usda"])),
+        ];
+        let all = browser_rows(&projections, None, false, |_| true);
+        let mut scheduled = Vec::new();
+        let indexing = page_indexing(&all[..2], |repo| {
+            scheduled.push(repo);
+            true
+        });
+        assert_eq!(scheduled, [0]);
+        assert!(!indexing.contains_key(&1));
+
+        let following = page_indexing(&all[2..], |repo| {
+            scheduled.push(repo);
+            true
+        });
+        assert_eq!(following.get(&1), Some(&true));
+        let search = browser_rows(&projections, None, false, |value| {
+            value.starts_with("secondary")
+        });
+        let indexing = page_indexing(&search, |repo| {
+            scheduled.push(repo);
+            true
+        });
+        assert_eq!(indexing.get(&1), Some(&true));
+        assert_eq!(scheduled, [0, 1, 1]);
+    }
+
+    #[test]
+    fn only_an_explicit_unfiltered_first_metadata_page_gets_pictures() {
+        let initial = ListScenesRequest {
+            all: true,
+            metadata_only: true,
+            ..Default::default()
+        };
+        assert_eq!(initial_preview_count(&initial), 0);
+        let requested = ListScenesRequest {
+            ready_previews: Some(99),
+            ..initial
+        };
+        assert_eq!(initial_preview_count(&requested), 8);
+        for other in [
+            ListScenesRequest {
+                cursor: Some("60".to_owned()),
+                ..requested.clone()
+            },
+            ListScenesRequest {
+                search: Some("robot".to_owned()),
+                ..requested.clone()
+            },
+            ListScenesRequest {
+                include_layers: true,
+                ..requested.clone()
+            },
+            ListScenesRequest {
+                metadata_only: false,
+                ..requested.clone()
+            },
+            ListScenesRequest {
+                all: false,
+                ..requested
+            },
+        ] {
+            assert_eq!(initial_preview_count(&other), 0);
+        }
     }
 }

@@ -1,4 +1,4 @@
-// List scene metadata first and check thumbnails as their cards come into view.
+// Use any already verified first-page pictures, then check as cards come into view.
 veoveoGallery((ui) => {
   const BRANCH = "main";
   const sourceOf = ({ repository, branch, path, authoredCover }) => ({
@@ -39,6 +39,7 @@ veoveoGallery((ui) => {
     if (path.split("/").some((part) => !part || part === "." || part === "..")) return null;
     return { repository, branch, path };
   };
+  let initialList = true;
   return {
     title: "USD scenes",
     aspect: "16 / 9",
@@ -51,9 +52,14 @@ veoveoGallery((ui) => {
       if (mode === "layers") asked.include_layers = true;
       if (search) asked.search = search;
       if (cursor) asked.cursor = cursor;
+      if (initialList && !asked.include_layers && !search && !cursor) asked.ready_previews = 8;
+      initialList = false;
       const { scenes = [], next, indexing } = await ui.tool("list_scenes", asked);
+      const items = scenes.map(itemOf);
       return {
-        items: scenes.map(itemOf),
+        items,
+        pictures: scenes.flatMap((scene, index) => scene.picture
+          ? [{ ...scene.picture, key: items[index].key }] : []),
         next,
         recheckAfter: indexing ? 2500 : null,
         empty: search ? "No scenes match this search." : "No repository you can read holds a scene.",

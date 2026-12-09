@@ -187,8 +187,20 @@ same caller's exact-revision probes verify all recorded addresses.
 A scene is found at any depth, from one read of the Hub's `/tree/` route per repository revision, held in memory: a folder with exactly one stage in it, or with a stage named for it beside other layers, known by the folder's name, and otherwise a stage on its own, known by its file's. `list_scenes` with `all` answers from what was last known of each repository the person holds a grant on, reads the ones not known yet, and looks at the others again after answering, at most once a minute. A page holds at most 120 scenes, finds names by `search`, and carries the small pictures already drawn, so a screen is one request.
 
 `ui://usd/scenes` groups scenes by repository. It requests `list_scenes` with
-`metadata_only` so scene names arrive before pictures. The gallery asks `thumbnails`
-for stages as their cards come into view. This tool checks cached pictures with
+`metadata_only` so scene names do not wait for draws or file probes. The first
+unfiltered page in a new App document also requests `ready_previews`. This
+optional count is capped at eight and applies only to a metadata listing of all
+granted repositories without a cursor, search, or Layers filter. The listing
+uses the same current repository grants it already read, and the same exact
+local tree and complete contributor manifest as a cache-only batch. A listed
+authored cover needs a proven local address and its kept JPEG. This first page
+spends at most 50 milliseconds checking kept files, with four concurrent reads
+across callers and at most 128 KiB of base64 in the structured result. It
+returns any ready pictures that fit alongside the ordinary metadata.
+No fallback or draw happens on this path. The shared gallery takes those
+pictures with the page and asks `thumbnails` for any remaining stages as their
+cards come into view. Reconciliation, paging and searches ask only for metadata.
+The ready batch checks cached pictures with
 bounded concurrent Lore probes and coalesces duplicate probes within the caller's
 request, keyed by repository, branch or frozen revision, and path. A batch returns
 `ready` with picture bytes, `pending` for a picture that can be requested with
@@ -213,10 +225,17 @@ variants. It reads composition metadata from stage layers at the repository's
 exact revision. The scan is bounded by time, file count and size. A layer with
 unproven ownership remains available as a scene. Declared roots and folders
 with clear root stages can stand on their own even when other scenes use them.
-Metadata listing does not wait for a scan. The browser can silently refresh
-while it progresses. An authorized request starts a bounded background scan,
-and a later request resumes missing reads from the evidence already verified
-at that revision. Bounded passes advance past failed and already inspected metadata before retrying queued reads. A transient read failure does not establish layer ownership.
+Metadata listing snapshots the available classifications, then filters and pages
+them. Only repositories contributing rows to that page can start a composition
+scan or ask the browser to reconcile. An exact path uses the current snapshot
+without starting a scan. The listing does not wait for a scan. There is at most
+one active scan per repository revision and at most four across the server,
+including scans started by earlier pages or requests. The browser can silently
+reconcile while a scan progresses, or when a page's snapshot changed during the
+request. A later request that includes rows from the repository resumes
+missing reads from the evidence already verified at that revision. Bounded
+passes advance past failed and already inspected metadata before retrying
+queued reads. A transient read failure does not establish layer ownership.
 `include_layers` exposes the full set of USD files, with known supporting
 layers identified and eligible for their own previews. The card names its
 source directory alongside its size. An authored cover's cold or unreadable

@@ -1,20 +1,49 @@
 //! Cache checks against an immutable local tree and the caller's current repository grants.
 use std::{
     collections::HashSet,
+    fs::File,
+    io::Read as _,
+    path::Path,
     sync::atomic::{AtomicUsize, Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use tokio::sync::OnceCell;
+use futures::StreamExt as _;
+use tokio::sync::{OnceCell, Semaphore};
 
 use super::{
-    Thumbnails, Uses, cover_path, empty, key, package, ready_picture, unavailable_picture,
+    Thumbnails, Uses, authored, cached_jpeg, cover_path, empty, key, package, ready_picture,
+    unavailable_picture,
 };
 use crate::{
-    contract::{ReadyThumbnail, RepositoryId, ThumbnailRequest, ThumbnailStatus},
+    contract::{
+        ReadyThumbnail, RepositoryId, Scene, StageThumbnail, ThumbnailRequest, ThumbnailSize,
+        ThumbnailStatus,
+    },
     hub::{HubError, Probe, Reader},
     scenes::{LocalFiles, Scenes},
+    stage,
 };
+
+/// The initial listing never queues behind other callers' optional disk work.
+const INITIAL_PICTURE_READS: usize = 4;
+static INITIAL_READS: Semaphore = Semaphore::const_new(INITIAL_PICTURE_READS);
+const INITIAL_MANIFEST_BYTES: usize = 64 * 1024;
+const INITIAL_JPEG_BYTES: usize = 96 * 1024;
+const INITIAL_PREVIEW_BYTES: usize = 128 * 1024;
+const INITIAL_PREVIEW_TIME: Duration = Duration::from_millis(50);
+
+fn read_bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    let size = usize::try_from(metadata.len()).ok()?;
+    if !metadata.is_file() || size == 0 || size > limit {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(size);
+    file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() == size).then_some(bytes)
+}
 
 #[derive(Default)]
 pub(super) struct Grants {
@@ -54,6 +83,109 @@ fn permits(grants: &Result<HashSet<RepositoryId>, HubError>, repository: &Reposi
 }
 
 impl Thumbnails {
+    pub(crate) async fn initial_pictures(
+        &self,
+        sources: &Scenes,
+        scenes: &mut [Scene],
+        count: usize,
+    ) -> (usize, usize, u64) {
+        if count == 0 {
+            return (0, 0, 0);
+        }
+        let started = Instant::now();
+        let mut found = Vec::new();
+        {
+            let candidates = scenes
+                .iter()
+                .take(count)
+                .enumerate()
+                .filter_map(|(index, scene)| {
+                    let repository = scene.repository.as_ref()?.id.clone();
+                    let branch = stage::frozen_branch(scene.revision.as_deref()).ok()?;
+                    let request = ThumbnailRequest {
+                        repository,
+                        branch,
+                        path: scene.path.clone(),
+                        size: ThumbnailSize::Small,
+                    };
+                    Some((index, request, scene.authored_cover))
+                });
+            let mut checks = futures::stream::iter(candidates)
+                .map(|(index, request, cover)| {
+                    let checked = self.initial_local_picture(sources, request, cover);
+                    async move { (index, checked.await) }
+                })
+                .buffer_unordered(INITIAL_PICTURE_READS);
+            let _ = tokio::time::timeout(INITIAL_PREVIEW_TIME, async {
+                while let Some((index, answer)) = checks.next().await {
+                    if let Some(picture) = answer {
+                        found.push((index, picture));
+                    }
+                }
+            })
+            .await;
+        }
+        found.sort_unstable_by_key(|(index, _)| *index);
+        let mut left = INITIAL_PREVIEW_BYTES;
+        let mut ready = 0;
+        for (index, picture) in found {
+            let bytes = picture.data.as_ref().map_or(0, String::len);
+            if let Some(remaining) = left.checked_sub(bytes) {
+                left = remaining;
+                scenes[index].picture = Some(picture);
+                ready += 1;
+            }
+        }
+        (
+            ready,
+            INITIAL_PREVIEW_BYTES - left,
+            started.elapsed().as_millis() as u64,
+        )
+    }
+
+    /// The listing has just received this repository in the current caller's grants.
+    /// This path reads only kept files and has no network client or draw capability.
+    async fn initial_local_picture(
+        &self,
+        scenes: &Scenes,
+        request: ThumbnailRequest,
+        authored_cover: bool,
+    ) -> Option<StageThumbnail> {
+        let files = scenes.local_files(&request.repository, &request.branch)?;
+        let cache = self.clone();
+        let permit = INITIAL_READS.try_acquire().ok()?;
+        tokio::task::spawn_blocking(move || {
+            // Preserve the global bound even when the listing's deadline drops its waiter.
+            let _permit = permit;
+            cache.read_initial_picture(request, &files, authored_cover)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    fn read_initial_picture(
+        &self,
+        request: ThumbnailRequest,
+        files: &LocalFiles,
+        authored_cover: bool,
+    ) -> Option<StageThumbnail> {
+        let root = request.path.as_str();
+        let address = files.address(root)?;
+        let picture_key = if authored_cover {
+            let address = files.address(&cover_path(&request.path))?;
+            authored::key(address)?
+        } else {
+            let probe = local_probe(&request, address)?;
+            let manifest = self.uses_path(&request.repository, &probe, root);
+            let bytes = read_bounded(&manifest, INITIAL_MANIFEST_BYTES)?;
+            verified_uses(&request, &probe, files, &bytes)?.key
+        };
+        let picture = self.path(&picture_key, request.size);
+        let bytes = read_bounded(&picture, INITIAL_JPEG_BYTES)?;
+        Some(cached_jpeg(bytes))
+    }
+
     pub(crate) async fn gallery_preview(
         &self,
         reader: &Reader,
@@ -131,13 +263,10 @@ impl Thumbnails {
         root_address: &str,
     ) -> Option<ReadyThumbnail> {
         let root = request.path.as_str();
-        let probe = Probe {
-            address: root_address.to_owned(),
-            revision: Some(request.branch.as_str().strip_prefix('@')?.to_owned()),
-        };
+        let probe = local_probe(request, root_address)?;
         let noted = tokio::fs::read(self.uses_path(&request.repository, &probe, root)).await;
-        let uses: Uses = match noted {
-            Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
+        let bytes = match noted {
+            Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let key = key(&request.repository, &probe, root);
                 return Some(
@@ -148,14 +277,7 @@ impl Thumbnails {
             }
             Err(_) => return None,
         };
-        let matches = if package(root) {
-            uses.key == key(&request.repository, &probe, root) && uses.self_contained(root_address)
-        } else {
-            uses.matches_local(root, root_address, |path| files.address(path))
-        };
-        if !matches {
-            return None;
-        }
+        let uses = verified_uses(request, &probe, files, &bytes)?;
         Some(
             self.kept(&uses.key, request.size)
                 .await
@@ -164,9 +286,169 @@ impl Thumbnails {
     }
 }
 
+fn local_probe(request: &ThumbnailRequest, address: &str) -> Option<Probe> {
+    Some(Probe {
+        address: address.to_owned(),
+        revision: Some(request.branch.as_str().strip_prefix('@')?.to_owned()),
+    })
+}
+
+fn verified_uses(
+    request: &ThumbnailRequest,
+    probe: &Probe,
+    files: &LocalFiles,
+    bytes: &[u8],
+) -> Option<Uses> {
+    let root = request.path.as_str();
+    let uses: Uses = serde_json::from_slice(bytes).ok()?;
+    let matches = if package(root) {
+        uses.key == key(&request.repository, probe, root) && uses.self_contained(&probe.address)
+    } else {
+        uses.matches_local(root, &probe.address, |path| files.address(path))
+    };
+    matches.then_some(uses)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        contract::{RepositorySummary, StagePath},
+        hub::{EntryKind, TreeEntry},
+        thumbnail::keep_image,
+    };
+
+    fn entry(path: &str, kind: EntryKind, address: Option<&str>) -> TreeEntry {
+        TreeEntry {
+            path: path.to_owned(),
+            kind,
+            size: None,
+            address: address.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test]
+    async fn initial_pictures_fill_eight_rows_and_skip_unproved_cold_or_busy_reads() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Thumbnails::new(directory.path().to_path_buf()).unwrap();
+        let scenes = Scenes::default();
+        let repository = RepositoryId::parse("fixture").unwrap();
+        let revision = "a".repeat(64);
+        let image = image::DynamicImage::new_rgb8(2, 2);
+        let mut entries = vec![
+            entry("external", EntryKind::Link, None),
+            entry(
+                "external/part.usda",
+                EntryKind::File,
+                Some("linked-geometry"),
+            ),
+            entry(".thumbs", EntryKind::Directory, None),
+            entry(
+                ".thumbs/stage7_thumbnail.png",
+                EntryKind::File,
+                Some("cover"),
+            ),
+        ];
+        let mut rows = Vec::new();
+        for index in 0..9 {
+            let path = StagePath::parse(&format!("stage{index}.usda")).unwrap();
+            entries.push(entry(path.as_str(), EntryKind::File, Some("root-address")));
+            let probe = Probe {
+                address: "root-address".to_owned(),
+                revision: Some(revision.clone()),
+            };
+            let key = if index == 7 {
+                authored::key("cover").unwrap()
+            } else {
+                key(&repository, &probe, path.as_str())
+            };
+            let mut uses = Uses {
+                key: key.clone(),
+                files: [(path.as_str().to_owned(), Some(probe.address.clone()))].into(),
+            };
+            if index == 8 {
+                uses.files.insert(
+                    "external/part.usda".to_owned(),
+                    Some("linked-geometry".to_owned()),
+                );
+            }
+            std::fs::write(
+                cache.uses_path(&repository, &probe, path.as_str()),
+                serde_json::to_vec(&uses).unwrap(),
+            )
+            .unwrap();
+            keep_image(
+                &image,
+                &cache.path(&key, ThumbnailSize::Small),
+                &cache.path(&key, ThumbnailSize::Large),
+            )
+            .unwrap();
+            rows.push(Scene {
+                name: path.as_str().to_owned(),
+                path,
+                size: None,
+                repository: Some(RepositorySummary {
+                    id: repository.clone(),
+                    name: "fixture".to_owned(),
+                }),
+                picture: None,
+                revision: Some(revision.clone()),
+                layer: false,
+                indexing: false,
+                authored_cover: index == 7,
+            });
+        }
+        scenes.remember_local(&repository, Some(&revision), &entries);
+
+        let (ready, bytes, _) = cache.initial_pictures(&scenes, &mut rows[..8], 8).await;
+        assert_eq!(ready, 8);
+        assert!(bytes > 0 && bytes <= INITIAL_PREVIEW_BYTES);
+        assert!(rows[..8].iter().all(|row| row.picture.is_some()));
+        let (ready, _, _) = cache.initial_pictures(&scenes, &mut rows[8..], 1).await;
+        assert_eq!(ready, 0);
+        assert_eq!(
+            rows[8].picture, None,
+            "a mounted layer must remain on the native read path"
+        );
+
+        rows[0].picture = None;
+        let permit = INITIAL_READS
+            .try_acquire_many(INITIAL_PICTURE_READS as u32)
+            .unwrap();
+        let (ready, bytes, _) = tokio::time::timeout(
+            Duration::from_millis(100),
+            cache.initial_pictures(&scenes, &mut rows[..1], 1),
+        )
+        .await
+        .expect("the listing must not wait for capacity");
+        assert_eq!((ready, bytes), (0, 0));
+        drop(permit);
+
+        let root = rows[0].path.as_str();
+        let probe = local_probe(
+            &ThumbnailRequest {
+                repository: repository.clone(),
+                branch: stage::frozen_branch(Some(&revision)).unwrap(),
+                path: rows[0].path.clone(),
+                size: ThumbnailSize::Small,
+            },
+            "root-address",
+        )
+        .unwrap();
+        std::fs::remove_file(cache.path(&key(&repository, &probe, root), ThumbnailSize::Small))
+            .unwrap();
+        let (ready, _, _) = cache.initial_pictures(&scenes, &mut rows[..1], 1).await;
+        assert_eq!(ready, 0, "a cold or lost JPEG never draws from the listing");
+
+        rows[1].picture = None;
+        rows[1].repository = None;
+        let (ready, _, _) = cache.initial_pictures(&scenes, &mut rows[1..2], 1).await;
+        assert_eq!(
+            ready, 0,
+            "a row without a current grant witness must never seed"
+        );
+        assert_eq!(rows[1].picture, None);
+    }
 
     #[test]
     fn a_current_grant_does_not_come_from_the_kept_tree_or_an_earlier_caller() {

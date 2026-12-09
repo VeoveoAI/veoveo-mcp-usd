@@ -6,6 +6,8 @@
 mod catalog;
 mod local;
 
+#[cfg(test)]
+pub(crate) use catalog::CatalogEntry;
 pub(crate) use local::LocalFiles;
 
 use std::{
@@ -199,12 +201,8 @@ impl RepositoryScenes {
             .catalog
             .lock()
             .unwrap_or_else(|cache| cache.into_inner());
-        if start
-            && cache.pending
-            && !cache.running
-            && cache.retry_at <= Instant::now()
-            && let Ok(permit) = CATALOG_SCANS.try_acquire()
-        {
+        let due = start && cache.pending && !cache.running && cache.retry_at <= Instant::now();
+        if due && let Ok(permit) = CATALOG_SCANS.try_acquire() {
             cache.running = true;
             let evidence = cache.evidence.clone();
             let start_count = evidence.len();
@@ -235,7 +233,7 @@ impl RepositoryScenes {
         }
         CatalogPage {
             items: cache.items.clone(),
-            indexing: start && (cache.running || cache.follow),
+            indexing: start && (cache.running || cache.follow || due),
         }
     }
 }
@@ -274,6 +272,25 @@ impl Scenes {
             .lock()
             .unwrap_or_else(|held| held.into_inner())
             .get(repository, revision)
+    }
+
+    pub(crate) fn remember_local(
+        &self,
+        repository: &RepositoryId,
+        revision: Option<&str>,
+        entries: &[TreeEntry],
+    ) {
+        if let Some(revision) = revision
+            && entries
+                .iter()
+                .any(|entry| entry.kind == EntryKind::File && stage_stem(&entry.path).is_some())
+            && let Some(files) = LocalFiles::of(entries)
+        {
+            self.local
+                .lock()
+                .unwrap_or_else(|held| held.into_inner())
+                .keep(repository, revision, files);
+        }
     }
 
     /// The last scenes known, at whatever revision, and whether to ask for the tip again. A person
@@ -324,18 +341,7 @@ impl Scenes {
             return Ok(scenes);
         }
         let tree = reader.tree(repository, branch).await?;
-        if let Some(revision) = tree.revision.as_deref()
-            && tree
-                .entries
-                .iter()
-                .any(|entry| entry.kind == EntryKind::File && stage_stem(&entry.path).is_some())
-            && let Some(files) = LocalFiles::of(&tree.entries)
-        {
-            self.local
-                .lock()
-                .unwrap_or_else(|held| held.into_inner())
-                .keep(repository, revision, files);
-        }
+        self.remember_local(repository, tree.revision.as_deref(), &tree.entries);
         let scenes = Arc::new(RepositoryScenes::find(tree.entries, tree.revision));
         let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
         held.insert(key, (scenes.clone(), Instant::now()));
