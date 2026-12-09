@@ -352,7 +352,7 @@ mod tests {
         ];
         let mut rows = Vec::new();
         for index in 0..9 {
-            let path = StagePath::parse(&format!("stage{index}.usda")).unwrap();
+            let path = StagePath::parse(format!("stage{index}.usda")).unwrap();
             entries.push(entry(path.as_str(), EntryKind::File, Some("root-address")));
             let probe = Probe {
                 address: "root-address".to_owned(),
