@@ -1,8 +1,8 @@
 //! A stage's picture for a gallery: one frame drawn on the GPU as the caller, kept by the content
-//! it was drawn from. Every cache response probes the root and contributing files as the caller,
-//! so a root grant cannot expose a separately owned linked layer from a warm cache. What is kept is only
-//! a small picture of a stage, under a name its content decides, and any of it can be drawn again.
+//! it was drawn from. A complete exact local tree can prove those bytes under the caller's current
+//! repository grant. Unproven contributors, including linked layers, still need authorized file reads.
 mod authored;
+mod local;
 mod package;
 
 pub(crate) use authored::{cover_path, is_cover_path};
@@ -34,6 +34,7 @@ use crate::{
     },
     hub::{HubError, Probe, Reader},
     render::NoVisibleGeometry,
+    scenes::Scenes,
     stage::{self, Scope, StageError},
     work::{self, FRAME},
 };
@@ -278,22 +279,33 @@ impl Thumbnails {
     pub async fn ready_batch(
         &self,
         reader: &Reader,
+        scenes: &Scenes,
         stages: Vec<ThumbnailStage>,
         size: ThumbnailSize,
         mut budget: usize,
     ) -> Vec<ReadyThumbnail> {
         let started = Instant::now();
         let cache = ProbeCache::default();
+        let grants = local::Grants::default();
         let mut answers: Vec<_> = stream::iter(stages.into_iter().enumerate())
             .map(|(index, stage)| {
                 let cache = &cache;
+                let grants = &grants;
                 async move {
                     let authored_cover = stage.authored_cover;
                     let request = stage.thumbnail(size);
+                    let local = self
+                        .local_ready(reader, scenes, grants, &request, authored_cover, false)
+                        .await;
                     (
                         index,
-                        self.ready_item(reader, cache, &request, authored_cover)
-                            .await,
+                        match local {
+                            Some(answer) => answer,
+                            None => {
+                                self.ready_item(reader, cache, &request, authored_cover)
+                                    .await
+                            }
+                        },
                     )
                 }
             })
@@ -334,6 +346,9 @@ impl Thumbnails {
             lore_probes = cache.probes.load(Ordering::Relaxed),
             coalesced =
                 cache.requested.load(Ordering::Relaxed) - cache.probes.load(Ordering::Relaxed),
+            local_ready = grants.hits(),
+            grant_lookups = usize::from(grants.elapsed_ms().is_some()),
+            grant_ms = grants.elapsed_ms().unwrap_or(0),
             ready,
             misses,
             unavailable,
@@ -374,7 +389,7 @@ impl Thumbnails {
                     &cover_path(&request.path),
                 )
                 .await
-            && let Some(picture) = self.ready_cover(&probe, request.size).await
+            && let Some(picture) = self.ready_cover(&probe.address, request.size).await
         {
             return ready_picture(picture);
         }
@@ -674,6 +689,22 @@ struct Uses {
 }
 
 impl Uses {
+    /// The whole tree proves only files it names directly, and never returns paths below a mount.
+    fn matches_local<'a>(
+        &self,
+        root: &str,
+        root_address: &str,
+        address_of: impl Fn(&str) -> Option<&'a str>,
+    ) -> bool {
+        !root_address.is_empty()
+            && self.files.get(root).and_then(Option::as_deref) == Some(root_address)
+            && self.files.iter().all(|(path, expected)| {
+                expected.as_deref().is_some_and(|expected| {
+                    !expected.is_empty() && address_of(path) == Some(expected)
+                })
+            })
+    }
+
     fn of(
         key: &str,
         read: Vec<String>,
@@ -817,6 +848,56 @@ fn publish(
 mod tests {
     use super::*;
     use crate::contract::StagePath;
+
+    #[test]
+    fn a_repush_can_reuse_a_complete_local_manifest_only_while_every_address_matches() {
+        let mut source = HashMap::from([
+            ("root.usda", "unchanged-root"),
+            ("parts/geometry.usdc", "unchanged-layer"),
+            ("parts/texture.png", "unchanged-texture"),
+        ]);
+        let mut uses = Uses {
+            key: "cache".to_owned(),
+            files: source
+                .iter()
+                .map(|(&path, &address)| (path.to_owned(), Some(address.to_owned())))
+                .collect(),
+        };
+        // An unrelated commit can change the pin without changing any included content.
+        source.insert("README.md", "changed");
+        assert!(uses.matches_local("root.usda", "unchanged-root", |path| {
+            source.get(path).copied()
+        }));
+
+        source.insert("parts/texture.png", "replacement");
+        assert!(!uses.matches_local("root.usda", "unchanged-root", |path| {
+            source.get(path).copied()
+        }));
+        source.remove("parts/texture.png");
+        assert!(!uses.matches_local("root.usda", "unchanged-root", |path| {
+            source.get(path).copied()
+        }));
+
+        // Even a matching address elsewhere cannot prove a mounted or unstated path.
+        source.insert("other/texture.png", "unchanged-texture");
+        assert!(!uses.matches_local("root.usda", "unchanged-root", |path| {
+            source.get(path).copied()
+        }));
+        source.insert("parts/texture.png", "unchanged-texture");
+        uses.files.insert("parts/texture.png".to_owned(), None);
+        assert!(!uses.matches_local("root.usda", "unchanged-root", |path| {
+            source.get(path).copied()
+        }));
+        uses.files
+            .insert("parts/texture.png".to_owned(), Some(String::new()));
+        assert!(!uses.matches_local("root.usda", "unchanged-root", |path| {
+            source.get(path).copied()
+        }));
+        uses.files.clear();
+        assert!(!uses.matches_local("root.usda", "unchanged-root", |path| {
+            source.get(path).copied()
+        }));
+    }
 
     #[tokio::test]
     async fn kept_picture_requires_every_current_contributing_read() {

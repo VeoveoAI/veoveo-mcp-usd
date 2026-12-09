@@ -132,10 +132,23 @@ looks through a `UsdGeomCamera`, with its projection. A camera the stage does no
 ### Pictures
 
 `thumbnail` is one frame of a stage for a gallery, at its start, framing the whole stage, through the same child process as a render.
-Every call first probes the root and every dependency recorded for the kept picture
-as the current caller, at the frozen root revision. The same check precedes pictures
-returned by `list_scenes`. A missing, changed or refused contributor prevents a cache
-hit; a parent grant and previously cached bytes grant no access to a linked layer.
+An exact-revision gallery request can reuse a kept picture with one current
+caller grant lookup when the already-held native whole tree matches the
+content addresses of its root and every contributor. USD retains a bounded
+index of direct file addresses from the catalog's existing whole-tree read.
+The index names the repository and exact revision, omits paths at or below
+native mounts, and contains neither grants nor credentials. The current
+caller's repository grants come from one unfiltered `GET /lore/repositories`
+shared within a ready batch. An exact selected preview can use the same check
+without asking for a new whole tree. A kept authored cover needs the exact
+root and cover entries and the same current grant.
+
+When any contributor is mounted or unproven, a whole tree is absent, or the
+request names a moving branch, the existing caller-bound file probes check
+the sources at the frozen root revision. The same probes precede pictures
+returned by ordinary `list_scenes`. A missing, changed or refused contributor
+prevents picture reuse. A parent grant and previously cached bytes grant no
+access to a linked layer.
 Dependency addresses come from their own authorized file responses. Related
 contributors are checked concurrently at the frozen revision, with up to eight
 in one source projection. One 16-read limiter covers the actual thumbnail

@@ -6,7 +6,7 @@ use anyhow::{Context as _, ensure};
 use super::{RECIPE, Thumbnails, checksum, keep_image};
 use crate::{
     contract::{BranchName, StagePath, StageThumbnail, ThumbnailRequest, ThumbnailSize},
-    hub::{Probe, Reader},
+    hub::Reader,
 };
 
 const COVER_BYTES: usize = 8 * 1024 * 1024;
@@ -31,17 +31,17 @@ pub(crate) fn is_cover_path(path: &str) -> bool {
     })
 }
 
-fn key(probe: &Probe) -> Option<String> {
-    (!probe.address.is_empty()).then(|| checksum([RECIPE, "authored-png-fit-v2", &probe.address]))
+fn key(address: &str) -> Option<String> {
+    (!address.is_empty()).then(|| checksum([RECIPE, "authored-png-fit-v2", address]))
 }
 
 impl Thumbnails {
     pub(super) async fn ready_cover(
         &self,
-        probe: &Probe,
+        address: &str,
         size: ThumbnailSize,
     ) -> Option<StageThumbnail> {
-        self.kept(&key(probe)?, size).await
+        self.kept(&key(address)?, size).await
     }
 
     pub(super) async fn authored_cover(
@@ -54,7 +54,7 @@ impl Thumbnails {
         let probe = self
             .probe(reader, &request.repository, branch, &path)
             .await?;
-        let key = key(&probe).context("the cover omitted its address")?;
+        let key = key(&probe.address).context("the cover omitted its address")?;
         let turn = self.turn(&key);
         let _turn = turn.lock().await;
         if let Some(thumbnail) = self.kept(&key, request.size).await {

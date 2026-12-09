@@ -423,7 +423,13 @@ impl UsdMcp {
         Ok(StageThumbnails {
             thumbnails: self
                 .thumbnails
-                .ready_batch(&reader, request.stages, request.size, MOST_PAGE_BYTES)
+                .ready_batch(
+                    &reader,
+                    &self.scenes,
+                    request.stages,
+                    request.size,
+                    MOST_PAGE_BYTES,
+                )
                 .await,
         })
     }
@@ -436,8 +442,9 @@ impl UsdMcp {
         let reader = self.reader(&context)?;
         let authored_cover = request.stage.authored_cover;
         self.thumbnails
-            .preview(
+            .gallery_preview(
                 &reader,
+                &self.scenes,
                 &request.stage.thumbnail(request.size),
                 authored_cover,
             )

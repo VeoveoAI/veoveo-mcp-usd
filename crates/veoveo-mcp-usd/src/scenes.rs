@@ -4,6 +4,9 @@
 //! all of this, so it is held in memory, and each person's read of the repository's top is what
 //! says they may read it now.
 mod catalog;
+mod local;
+
+pub(crate) use local::LocalFiles;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -256,9 +259,23 @@ type Held = HashMap<Place, (Arc<RepositoryScenes>, Instant)>;
 pub struct Scenes {
     held: Arc<Mutex<Held>>,
     turns: Arc<Mutex<HashMap<Place, Arc<tokio::sync::Mutex<()>>>>>,
+    local: Arc<Mutex<local::LocalTrees>>,
 }
 
 impl Scenes {
+    /// Addresses from an existing exact tree. A moving ref or an isolated preview never starts a tree read.
+    pub(crate) fn local_files(
+        &self,
+        repository: &RepositoryId,
+        branch: &BranchName,
+    ) -> Option<Arc<LocalFiles>> {
+        let revision = branch.as_str().strip_prefix('@')?;
+        self.local
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .get(repository, revision)
+    }
+
     /// The last scenes known, at whatever revision, and whether to ask for the tip again. A person
     /// with a grant on the repository may see an earlier revision of it.
     pub fn latest(
@@ -307,6 +324,18 @@ impl Scenes {
             return Ok(scenes);
         }
         let tree = reader.tree(repository, branch).await?;
+        if let Some(revision) = tree.revision.as_deref()
+            && tree
+                .entries
+                .iter()
+                .any(|entry| entry.kind == EntryKind::File && stage_stem(&entry.path).is_some())
+            && let Some(files) = LocalFiles::of(&tree.entries)
+        {
+            self.local
+                .lock()
+                .unwrap_or_else(|held| held.into_inner())
+                .keep(repository, revision, files);
+        }
         let scenes = Arc::new(RepositoryScenes::find(tree.entries, tree.revision));
         let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
         held.insert(key, (scenes.clone(), Instant::now()));
