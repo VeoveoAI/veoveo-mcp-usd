@@ -29,6 +29,7 @@ use veoveo_task::{StepKey, TaskError, TaskFailure, TaskTransition};
 use crate::{
     contract::{RENDERED_FORMAT, RenderCamera, RenderStageRequest, RenderedStage, VariantChoice},
     hub::{Hub, Reader},
+    render::{NO_VISIBLE_GEOMETRY_EXIT, NoVisibleGeometry},
     stage::{self, Gathered, Scope},
 };
 
@@ -225,7 +226,13 @@ fn artifact_name(request: &RenderStageRequest) -> String {
 pub(crate) struct Drawn {
     pub(crate) output: std::path::PathBuf,
     adapter: String,
-    milliseconds: u64,
+    pub(crate) milliseconds: u64,
+}
+
+#[derive(Debug)]
+pub(crate) enum FrameUse {
+    RenderTask,
+    Thumbnail,
 }
 
 /// The line of `FRAMES.txt` that asks for `request`'s one frame.
@@ -257,6 +264,7 @@ async fn draw(
 ) -> anyhow::Result<Drawn> {
     let line = frame_line(request, &folder.join(FRAME))?;
     draw_frame(
+        FrameUse::RenderTask,
         folder,
         gathered,
         &line,
@@ -276,6 +284,7 @@ async fn draw(
 /// Writes the stage's files in their repository layout under `folder` and draws the frame `line`
 /// asks for in a child process, which `stopped` or `timeout` kills. `stopped` says why.
 pub(crate) async fn draw_frame(
+    usage: FrameUse,
     folder: &Path,
     gathered: Gathered,
     line: &str,
@@ -323,6 +332,7 @@ pub(crate) async fn draw_frame(
         .kill_on_drop(true);
     let started = Instant::now();
     let child = command.spawn().context("starting the render")?;
+    tracing::info!(?usage, "usd renderer started");
     let finished = tokio::select! {
         finished = tokio::time::timeout(timeout, child.wait_with_output()) => finished,
         error = stopped => return Err(error),
@@ -331,6 +341,9 @@ pub(crate) async fn draw_frame(
         .map_err(|_| anyhow!("the render took longer than {timeout:?}"))?
         .context("waiting for the render")?;
     let stdout = String::from_utf8_lossy(&finished.stdout);
+    if finished.status.code() == Some(i32::from(NO_VISIBLE_GEOMETRY_EXIT)) {
+        return Err(NoVisibleGeometry.into());
+    }
     if !finished.status.success() {
         let stderr = String::from_utf8_lossy(&finished.stderr);
         let start = stderr.len().saturating_sub(MAX_REPORTED_ERROR);

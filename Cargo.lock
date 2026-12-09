@@ -7958,7 +7958,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-ui"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-ui?rev=3000d65eccdbcdf23feb94acff9264b6df7b20c2#3000d65eccdbcdf23feb94acff9264b6df7b20c2"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-ui?rev=ac983d78444d6c453b0fdc87bd9f66b146c8bf3f#ac983d78444d6c453b0fdc87bd9f66b146c8bf3f"
 
 [[package]]
 name = "veoveo-jose"
@@ -7988,7 +7988,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-artifact"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=9af7ed5105cb81dfd1d32d36eb923c1ca8db1cec#9af7ed5105cb81dfd1d32d36eb923c1ca8db1cec"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=fd86d9f6ef11c66b6fc63d7f8ad9219feb7aa905#fd86d9f6ef11c66b6fc63d7f8ad9219feb7aa905"
 dependencies = [
  "bytes",
  "chrono",

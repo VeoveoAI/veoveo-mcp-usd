@@ -90,6 +90,27 @@ impl Gathered {
     }
 }
 
+pub(crate) async fn self_contained_package(
+    bytes: Vec<u8>,
+    address: String,
+) -> Result<Option<Gathered>, StageError> {
+    let root = StagePath::parse("package.usdz").expect("the package job's filename");
+    let mut gathered = Gathered {
+        files: BTreeMap::from([(root.as_str().to_owned(), Arc::from(bytes))]),
+        root,
+        missing: BTreeSet::new(),
+        address,
+        revision: None,
+    };
+    let external = wanted(
+        &mut gathered,
+        Scope::Everything,
+        &UsdInstanceOverrides::default(),
+    )
+    .await?;
+    Ok((external.is_empty() && gathered.missing.is_empty()).then_some(gathered))
+}
+
 /// Reads `path` and then what it names under `overrides`, composing again after each round until
 /// nothing it may fetch is missing.
 pub async fn gather(

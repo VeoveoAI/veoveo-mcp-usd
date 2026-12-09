@@ -55,7 +55,15 @@ async fn tools_are_listed_with_their_permissions() {
         names.sort_unstable();
         assert_eq!(
             names,
-            ["inspect_stage", "list_scenes", "render_stage", "thumbnail"]
+            [
+                "inspect_stage",
+                "list_scenes",
+                "preview_thumbnail",
+                "render_stage",
+                "thumbnail",
+                "thumbnail_package",
+                "thumbnails"
+            ]
         );
 
         // Reading does not let you render.
@@ -68,7 +76,17 @@ async fn tools_are_listed_with_their_permissions() {
             .filter_map(|tool| tool["name"].as_str())
             .collect();
         names.sort_unstable();
-        assert_eq!(names, ["inspect_stage", "list_scenes", "thumbnail"]);
+        assert_eq!(
+            names,
+            [
+                "inspect_stage",
+                "list_scenes",
+                "preview_thumbnail",
+                "thumbnail",
+                "thumbnail_package",
+                "thumbnails"
+            ]
+        );
 
         // With nothing granted, nothing is admitted.
         let nothing = hub(&[]);
@@ -105,6 +123,26 @@ async fn a_bad_stage_path_is_refused_before_any_read() {
 }
 
 #[tokio::test]
+async fn an_oversized_thumbnail_batch_is_refused_before_any_read() {
+    let stage = json!({"repository": "r", "branch": "main", "path": "a.usda"});
+    let response = hub(&[StagesRead])
+        .rpc(
+            "tools/call",
+            json!({"name": "thumbnails", "arguments": {"stages": vec![stage; 25]}}),
+        )
+        .await;
+    let result = &response["result"];
+    assert_eq!(result["isError"], true, "{response}");
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("at most 24"),
+        "{response}"
+    );
+}
+
+#[tokio::test]
 async fn the_app_lists_scenes_through_the_bridge_and_opens_them_with_a_link() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let reader = hub(&[StagesRead]);
@@ -125,6 +163,11 @@ async fn the_app_lists_scenes_through_the_bridge_and_opens_them_with_a_link() {
         for needle in [
             "ui/initialize",
             "list_scenes",
+            "metadata_only: true",
+            "thumbnails",
+            "preview_thumbnail",
+            "All USD layers",
+            "Related files",
             "ui/open-link",
             "\"view\", \"lore\"",
         ] {
@@ -138,6 +181,14 @@ async fn the_app_lists_scenes_through_the_bridge_and_opens_them_with_a_link() {
             .find(|tool| tool["name"] == "list_scenes")
             .unwrap();
         assert_eq!(list["_meta"]["ui"]["resourceUri"], "ui://usd/scenes");
+        let batch = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "thumbnails")
+            .unwrap();
+        assert_eq!(batch["_meta"]["ui"]["resourceUri"], "ui://usd/scenes");
+        assert_eq!(batch["_meta"]["ui"]["visibility"], json!(["app"]));
     })
     .await
     .expect("the test finished in time");

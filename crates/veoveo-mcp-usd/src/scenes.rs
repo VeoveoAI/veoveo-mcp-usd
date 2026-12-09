@@ -3,20 +3,27 @@
 //! known by the folder's name; or else a stage on its own, known by its file's. A revision fixes
 //! all of this, so it is held in memory, and each person's read of the repository's top is what
 //! says they may read it now.
+mod catalog;
+
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
+    collections::{HashMap, HashSet},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
+use tokio::sync::Semaphore;
+
 use crate::{
-    contract::{BranchName, RepositoryId},
+    contract::{BranchName, RepositoryId, StagePath},
     hub::{EntryKind, HubError, Reader, TreeEntry},
+    thumbnail::{cover_path, is_cover_path},
 };
 
 const STAGES: [&str; 4] = ["usd", "usda", "usdc", "usdz"];
 /// How often a repository's tip is asked for when its last scenes can be shown meanwhile.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
+const CATALOG_RETRY: Duration = Duration::from_secs(4);
+static CATALOG_SCANS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(4));
 
 fn stage_stem(name: &str) -> Option<&str> {
     let (stem, extension) = name.rsplit_once('.')?;
@@ -35,12 +42,28 @@ pub struct Found {
 }
 
 /// A repository's scenes at one revision.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RepositoryScenes {
     pub revision: Option<String>,
     pub scenes: Vec<Found>,
-    /// Every file's content address, by its path.
-    pub addresses: HashMap<String, String>,
+    authored_covers: HashSet<String>,
+    entries: Vec<TreeEntry>,
+    catalog: Mutex<BrowserCatalog>,
+}
+
+#[derive(Debug)]
+struct BrowserCatalog {
+    items: Arc<[catalog::CatalogEntry]>,
+    evidence: catalog::Evidence,
+    pending: bool,
+    running: bool,
+    retry_at: Instant,
+    follow: bool,
+}
+
+pub(crate) struct CatalogPage {
+    pub(crate) items: Arc<[catalog::CatalogEntry]>,
+    pub(crate) indexing: bool,
 }
 
 #[derive(Default)]
@@ -53,10 +76,10 @@ struct Folder<'a> {
 }
 
 impl RepositoryScenes {
-    pub fn find(entries: &[TreeEntry], revision: Option<String>) -> Self {
+    pub fn find(entries: Vec<TreeEntry>, revision: Option<String>) -> Self {
         let mut folders: HashMap<&str, Folder> = HashMap::new();
         folders.entry("").or_default();
-        for entry in entries {
+        for entry in &entries {
             let parent = entry.path.rsplit_once('/').map_or("", |(parent, _)| parent);
             let name = entry.path.rsplit('/').next().unwrap_or_default();
             match entry.kind {
@@ -128,14 +151,88 @@ impl RepositoryScenes {
             }
         }
         scenes.sort_by_key(|scene| scene.path.to_lowercase());
-        let addresses = entries
+        let authored_covers = entries
             .iter()
-            .filter_map(|entry| Some((entry.path.clone(), entry.address.clone()?)))
+            .filter(|entry| entry.kind == EntryKind::File && is_cover_path(&entry.path))
+            .map(|entry| entry.path.clone())
             .collect();
+        let entries: Vec<_> = entries
+            .into_iter()
+            .filter(|entry| {
+                entry.kind == EntryKind::File
+                    && (stage_stem(&entry.path).is_some()
+                        || catalog::is_root_declaration(&entry.path))
+            })
+            .collect();
+        let items = catalog::initial(&entries, &scenes);
+        let pending = !items.is_empty();
         Self {
             revision,
             scenes,
-            addresses,
+            authored_covers,
+            entries,
+            catalog: Mutex::new(BrowserCatalog {
+                items: items.into(),
+                evidence: catalog::Evidence::default(),
+                pending,
+                running: false,
+                retry_at: Instant::now(),
+                follow: pending,
+            }),
+        }
+    }
+
+    pub(crate) fn has_authored_cover(&self, stage: &StagePath) -> bool {
+        self.authored_covers.contains(&cover_path(stage))
+    }
+
+    pub(crate) fn catalog(
+        self: &Arc<Self>,
+        reader: &Reader,
+        repository: &RepositoryId,
+        start: bool,
+    ) -> CatalogPage {
+        let mut cache = self
+            .catalog
+            .lock()
+            .unwrap_or_else(|cache| cache.into_inner());
+        if start
+            && cache.pending
+            && !cache.running
+            && cache.retry_at <= Instant::now()
+            && let Ok(permit) = CATALOG_SCANS.try_acquire()
+        {
+            cache.running = true;
+            let evidence = cache.evidence.clone();
+            let start_count = evidence.len();
+            let (reader, repository, source) = (reader.clone(), repository.clone(), self.clone());
+            tokio::spawn(async move {
+                let _permit = permit;
+                let (items, evidence, incomplete) = catalog::catalog(
+                    &reader,
+                    &repository,
+                    source.revision.as_deref(),
+                    &source.entries,
+                    &source.scenes,
+                    evidence,
+                )
+                .await;
+                let progressed = evidence.len() > start_count;
+                let mut cache = source
+                    .catalog
+                    .lock()
+                    .unwrap_or_else(|cache| cache.into_inner());
+                cache.items = items.into();
+                cache.evidence = evidence;
+                cache.pending = incomplete;
+                cache.running = false;
+                cache.retry_at = Instant::now() + CATALOG_RETRY;
+                cache.follow = incomplete && progressed;
+            });
+        }
+        CatalogPage {
+            items: cache.items.clone(),
+            indexing: start && (cache.running || cache.follow),
         }
     }
 }
@@ -185,11 +282,18 @@ impl Scenes {
         let tip = reader.listing(repository, branch, &[]).await?.revision;
         let current = || {
             let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
-            let (scenes, checked) = held.get_mut(&key)?;
-            (scenes.revision == tip).then(|| {
+            if let Some((scenes, checked)) = held.get_mut(&key)
+                && scenes.revision == tip
+            {
                 *checked = Instant::now();
-                scenes.clone()
-            })
+                return Some(scenes.clone());
+            }
+            tip.as_ref()?;
+            let scenes = held.iter().find_map(|((owner, _), (scenes, _))| {
+                (owner == repository && scenes.revision == tip).then(|| scenes.clone())
+            })?;
+            held.insert(key.clone(), (scenes.clone(), Instant::now()));
+            Some(scenes)
         };
         if let Some(scenes) = current() {
             return Ok(scenes);
@@ -203,7 +307,7 @@ impl Scenes {
             return Ok(scenes);
         }
         let tree = reader.tree(repository, branch).await?;
-        let scenes = Arc::new(RepositoryScenes::find(&tree.entries, tree.revision));
+        let scenes = Arc::new(RepositoryScenes::find(tree.entries, tree.revision));
         let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
         held.insert(key, (scenes.clone(), Instant::now()));
         Ok(scenes)
@@ -249,7 +353,7 @@ mod tests {
             ("top.usdz", F),
         ]
         .map(|(path, kind)| entry(path, kind));
-        let found = RepositoryScenes::find(&entries, None);
+        let found = RepositoryScenes::find(entries.to_vec(), None);
         let names: Vec<(&str, &str)> = found
             .scenes
             .iter()

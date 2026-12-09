@@ -12,6 +12,8 @@
 //! which looks through one of the stage's cameras. A `TIME` of `start` is the stage's start.
 
 use std::{
+    error::Error,
+    fmt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -57,6 +59,19 @@ const VIEW: Vec3 = Vec3::new(0.7, 0.45, 1.0);
 const FRAMED_DISTANCE: f32 = 1.4;
 /// Frames a ready stage may show nothing before the render gives up on it.
 const EMPTY: u32 = 120;
+pub const NO_VISIBLE_GEOMETRY_EXIT: u8 = 2;
+
+/// The renderer reached a ready stage without any visible bounds.
+#[derive(Debug)]
+pub struct NoVisibleGeometry;
+
+impl fmt::Display for NoVisibleGeometry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the stage shows no visible geometry")
+    }
+}
+
+impl Error for NoVisibleGeometry {}
 
 /// Where a frame looks from.
 #[derive(Debug, PartialEq)]
@@ -225,6 +240,9 @@ pub fn run(args: &[String]) -> Result<()> {
     .add_systems(Last, (fit, record).chain());
     match app.run() {
         AppExit::Success => Ok(()),
+        AppExit::Error(code) if code.get() == NO_VISIBLE_GEOMETRY_EXIT => {
+            Err(NoVisibleGeometry.into())
+        }
         AppExit::Error(code) => bail!("the render failed with code {code}"),
     }
 }
@@ -311,7 +329,7 @@ fn fit(
         *empty += 1;
         if *empty > EMPTY {
             eprintln!("the stage shows no geometry");
-            exit.write(AppExit::error());
+            exit.write(AppExit::from_code(NO_VISIBLE_GEOMETRY_EXIT));
         }
         return;
     };
