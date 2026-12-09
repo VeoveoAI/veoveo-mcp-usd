@@ -24,7 +24,7 @@ fn app_html() -> AppHtml {
 
 /// A Hub that grants `granted` in front of the server. Nothing behind it answers a Hub route.
 fn hub(granted: &[UsdPermission]) -> TestHub {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let hub = Hub::new(
         &url::Url::parse("http://127.0.0.1:9/").unwrap(),
         reqwest::Client::builder().build().unwrap(),

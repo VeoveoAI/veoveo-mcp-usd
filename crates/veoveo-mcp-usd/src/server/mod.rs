@@ -34,7 +34,7 @@ use config::Args;
 const RENDER_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub async fn run() -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    veoveo_hub_sdk::tls::install().context("installing the Veoveo TLS profile")?;
     let _ = dotenvy::dotenv();
     let args = Args::parse();
     let deployment = args.public_deployment()?;
