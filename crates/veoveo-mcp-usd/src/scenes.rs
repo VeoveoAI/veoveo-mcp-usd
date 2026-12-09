@@ -6,7 +6,6 @@
 mod catalog;
 mod local;
 
-#[cfg(test)]
 pub(crate) use catalog::CatalogEntry;
 pub(crate) use local::LocalFiles;
 
@@ -58,7 +57,7 @@ pub struct RepositoryScenes {
 
 #[derive(Debug)]
 struct BrowserCatalog {
-    items: Arc<[catalog::CatalogEntry]>,
+    items: Arc<[CatalogEntry]>,
     evidence: catalog::Evidence,
     pending: bool,
     running: bool,
@@ -67,7 +66,7 @@ struct BrowserCatalog {
 }
 
 pub(crate) struct CatalogPage {
-    pub(crate) items: Arc<[catalog::CatalogEntry]>,
+    pub(crate) items: Arc<[CatalogEntry]>,
     pub(crate) indexing: bool,
 }
 

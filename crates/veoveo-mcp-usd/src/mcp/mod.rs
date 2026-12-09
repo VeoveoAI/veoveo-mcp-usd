@@ -633,8 +633,11 @@ impl DomainServer for UsdMcp {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::scenes::CatalogEntry;
+    use super::{browser_rows, initial_preview_count, page_indexing};
+    use crate::{
+        contract::ListScenesRequest,
+        scenes::{CatalogEntry, CatalogPage, Found},
+    };
 
     #[test]
     fn the_setup_and_documents_admit() {

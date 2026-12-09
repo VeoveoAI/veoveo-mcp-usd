@@ -95,7 +95,7 @@ impl Thumbnails {
         let started = Instant::now();
         let mut found = Vec::new();
         {
-            let candidates = scenes
+            let candidates: Vec<_> = scenes
                 .iter()
                 .take(count)
                 .enumerate()
@@ -109,7 +109,8 @@ impl Thumbnails {
                         size: ThumbnailSize::Small,
                     };
                     Some((index, request, scene.authored_cover))
-                });
+                })
+                .collect();
             let mut checks = futures::stream::iter(candidates)
                 .map(|(index, request, cover)| {
                     let checked = self.initial_local_picture(sources, request, cover);
