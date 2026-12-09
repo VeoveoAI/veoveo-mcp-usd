@@ -32,7 +32,7 @@ pub(crate) fn is_cover_path(path: &str) -> bool {
 }
 
 fn key(probe: &Probe) -> Option<String> {
-    (!probe.address.is_empty()).then(|| checksum([RECIPE, "authored-png", &probe.address]))
+    (!probe.address.is_empty()).then(|| checksum([RECIPE, "authored-png-fit-v2", &probe.address]))
 }
 
 impl Thumbnails {

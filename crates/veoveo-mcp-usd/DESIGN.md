@@ -66,7 +66,7 @@ The server answers these questions for a caller:
 | Tool | `list_scenes` | `usd.stages.read` | `SceneListing`: without a `repository`, the repositories the caller can read, or with `all`, every repository's scenes; with one, its scenes on `branch`, `main` by default, each with the path that opens it |
 | Tool | `inspect_stage` | `usd.stages.read` | `StageReport` |
 | Task tool | `render_stage` | `usd.stages.render` | `Product<RenderedStage>`, whose `resultUri` is the PNG's `artifact://artifacts/{id}` |
-| Tool, for Apps and servers | `thumbnail` | `usd.stages.read` | `StageThumbnail`: a JPEG of a stage in base64, `small`, 480 pixels wide, or `large`, 1280, or none when it cannot be drawn |
+| Tool, for Apps and servers | `thumbnail` | `usd.stages.read` | `StageThumbnail`: a JPEG of a stage in base64, `small`, at most 480 pixels on a side, or `large`, at most 1280, or none when it cannot be drawn |
 | Tool, for Apps | `thumbnails` | `usd.stages.read` | `StageThumbnails`: the readiness of up to 24 stages in request order, with a JPEG for each authorized cache hit that fits the response |
 | Tool, for Apps | `preview_thumbnail` | `usd.stages.read` | A single draw result with a picture or a specific unavailable or retryable state |
 | Tool, for Thumb | `thumbnail_package` | `usd.stages.read` | A picture of a self-contained USDZ in Artifact, under the caller's Artifact grant |
@@ -188,6 +188,8 @@ The browser prefers a listed authored PNG at
 `.thumbs/{stage_stem}_thumbnail.png` beside the stage. The root and the
 picture must both be readable at the listed revision. The picture is locally
 decoded under byte and pixel limits and re-encoded in the gallery's sizes.
+An authored PNG already within a requested size retains its original
+dimensions when encoded as JPEG.
 A stage without a readable authored picture uses the renderer.
 
 The browser's catalog identifies composed roots and standalone stages. It

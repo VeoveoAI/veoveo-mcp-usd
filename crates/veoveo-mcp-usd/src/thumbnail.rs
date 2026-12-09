@@ -778,8 +778,11 @@ fn keep(frame: &Path, small: &Path, large: &Path) -> anyhow::Result<()> {
 }
 
 fn keep_image(image: &image::DynamicImage, small: &Path, large: &Path) -> anyhow::Result<()> {
-    let reduced = image.thumbnail(SMALL_WIDTH, SMALL_WIDTH);
-    write_jpeg(&reduced, small)?;
+    if image.width() > SMALL_WIDTH || image.height() > SMALL_WIDTH {
+        write_jpeg(&image.thumbnail(SMALL_WIDTH, SMALL_WIDTH), small)?;
+    } else {
+        write_jpeg(image, small)?;
+    }
     if image.width() > 1280 || image.height() > 1280 {
         write_jpeg(&image.thumbnail(1280, 1280), large)
     } else {
@@ -1040,6 +1043,25 @@ mod tests {
         keep(&frame, &small, &large).unwrap();
         assert_eq!(image::open(&small).unwrap().width(), SMALL_WIDTH);
         assert_eq!(image::open(&large).unwrap().width(), 1280);
+    }
+
+    #[test]
+    fn an_authored_cover_smaller_than_both_limits_uses_its_native_dimensions() {
+        let folder = tempfile::tempdir().unwrap();
+        let small = folder.path().join("small.jpg");
+        let large = folder.path().join("large.jpg");
+        let authored = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            384,
+            256,
+            image::Rgb([248, 131, 53]),
+        ));
+        keep_image(&authored, &small, &large).unwrap();
+        let decoded = image::open(&small).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (384, 256));
+        assert_eq!(
+            std::fs::read(&small).unwrap(),
+            std::fs::read(&large).unwrap()
+        );
     }
 
     #[tokio::test]
