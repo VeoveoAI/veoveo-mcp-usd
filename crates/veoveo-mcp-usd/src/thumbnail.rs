@@ -22,7 +22,7 @@ use std::{
 
 use anyhow::{Context, anyhow};
 use base64::Engine as _;
-use futures::{StreamExt as _, stream};
+use futures::{StreamExt as _, TryStreamExt as _, stream};
 use sha2::{Digest, Sha256};
 use tokio::sync::{OnceCell, Semaphore};
 use usd_bevy::instance::UsdInstanceOverrides;
@@ -49,9 +49,11 @@ const DRAW_TIMEOUT: Duration = Duration::from_secs(180);
 /// How many stages draw at once. Each one composes the whole stage, on a GPU others use too.
 const CONCURRENT_DRAWS: usize = 4;
 /// Keeps a gallery batch bounded without serializing a whole screen of source checks.
-const CONCURRENT_READY_CHECKS: usize = 8;
-/// Caps the total readiness probes across callers, independent of draw work.
-const CONCURRENT_READY_PROBES: usize = 16;
+const CONCURRENT_READY_CHECKS: usize = 4;
+/// Caps one result's parallel contributor checks.
+const CONCURRENT_CONTRIBUTOR_CHECKS: usize = 8;
+/// Caps actual authorization probes across batches, single previews and callers.
+const CONCURRENT_SOURCE_PROBES: usize = 16;
 /// The quality of the pictures.
 const JPEG_QUALITY: u8 = 82;
 /// The media type of the pictures.
@@ -62,7 +64,7 @@ const MEDIA_TYPE: &str = "image/jpeg";
 pub struct Thumbnails {
     directory: PathBuf,
     permits: Arc<Semaphore>,
-    ready_probes: Arc<Semaphore>,
+    source_probes: Arc<Semaphore>,
     drawing: Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>,
 }
 
@@ -74,7 +76,7 @@ impl Thumbnails {
         Ok(Self {
             directory,
             permits: Arc::new(Semaphore::new(CONCURRENT_DRAWS)),
-            ready_probes: Arc::new(Semaphore::new(CONCURRENT_READY_PROBES)),
+            source_probes: Arc::new(Semaphore::new(CONCURRENT_SOURCE_PROBES)),
             drawing: Arc::default(),
         })
     }
@@ -99,8 +101,13 @@ impl Thumbnails {
         authored_cover: bool,
     ) -> Result<ReadyThumbnail, HubError> {
         let started = Instant::now();
-        let probe = reader
-            .probe(&request.repository, &request.branch, request.path.as_str())
+        let probe = self
+            .probe(
+                reader,
+                &request.repository,
+                &request.branch,
+                request.path.as_str(),
+            )
             .await?;
         let Ok(branch) = frozen_source(&probe) else {
             return Ok(empty(ThumbnailStatus::Error));
@@ -255,8 +262,13 @@ impl Thumbnails {
         reader: &Reader,
         request: &ThumbnailRequest,
     ) -> Option<StageThumbnail> {
-        let probe = reader
-            .probe(&request.repository, &request.branch, request.path.as_str())
+        let probe = self
+            .probe(
+                reader,
+                &request.repository,
+                &request.branch,
+                request.path.as_str(),
+            )
             .await
             .ok()?;
         let branch = frozen_source(&probe).ok()?;
@@ -399,16 +411,34 @@ impl Thumbnails {
         cache
             .read(
                 (repository.clone(), branch.clone(), path.to_owned()),
-                async {
-                    let _permit = self
-                        .ready_probes
-                        .acquire()
-                        .await
-                        .expect("the probe limiter stays open");
-                    reader.probe(repository, branch, path).await
-                },
+                self.probe(reader, repository, branch, path),
             )
             .await
+    }
+
+    async fn probe(
+        &self,
+        reader: &Reader,
+        repository: &RepositoryId,
+        branch: &BranchName,
+        path: &str,
+    ) -> Result<Probe, HubError> {
+        let _permit = self
+            .source_probes
+            .acquire()
+            .await
+            .expect("the probe limiter stays open");
+        reader.probe(repository, branch, path).await
+    }
+
+    async fn address_now(
+        &self,
+        reader: &Reader,
+        repository: &RepositoryId,
+        branch: &BranchName,
+        path: &str,
+    ) -> Result<Option<String>, HubError> {
+        probe_address(self.probe(reader, repository, branch, path).await)
     }
 
     async fn picture(
@@ -419,7 +449,8 @@ impl Thumbnails {
         branch: &BranchName,
     ) -> Option<StageThumbnail> {
         self.reuse(request, probe, |path| async move {
-            address_now(reader, &request.repository, branch, &path).await
+            self.address_now(reader, &request.repository, branch, &path)
+                .await
         })
         .await
         .ok()
@@ -513,13 +544,18 @@ impl Thumbnails {
         let milliseconds = drawn.milliseconds;
         // Failure to authorize/note any contributor prevents future cache hits.
         let branch = stage::frozen_branch(probe.revision.as_deref())?;
-        let mut addresses = HashMap::new();
-        for path in &read {
-            let address = address_now(reader, &request.repository, &branch, path)
-                .await?
-                .context("a contributing file disappeared after drawing")?;
-            addresses.insert(path.clone(), address);
-        }
+        let branch = &branch;
+        let addresses: HashMap<_, _> = stream::iter(read.clone())
+            .map(|path| async move {
+                let address = self
+                    .address_now(reader, &request.repository, branch, &path)
+                    .await?
+                    .context("a contributing file disappeared after drawing")?;
+                Ok::<_, anyhow::Error>((path, address))
+            })
+            .buffer_unordered(CONCURRENT_CONTRIBUTOR_CHECKS)
+            .try_collect()
+            .await?;
         anyhow::ensure!(
             addresses.get(request.path.as_str()) == Some(&probe.address),
             "the root address changed after drawing"
@@ -621,15 +657,6 @@ fn frozen_source(probe: &Probe) -> anyhow::Result<BranchName> {
     Ok(stage::frozen_branch(probe.revision.as_deref())?)
 }
 
-async fn address_now(
-    reader: &Reader,
-    repository: &RepositoryId,
-    branch: &BranchName,
-    path: &str,
-) -> Result<Option<String>, HubError> {
-    probe_address(reader.probe(repository, branch, path).await)
-}
-
 fn probe_address<E: Borrow<HubError>>(answer: Result<Probe, E>) -> Result<Option<String>, E> {
     match answer {
         Ok(probe) => Ok(Some(probe.address).filter(|address| !address.is_empty())),
@@ -685,19 +712,27 @@ impl Uses {
         if self.files.get(root).and_then(Option::as_deref) != Some(root_address) {
             return Ok(false);
         }
-        for (path, expected) in &self.files {
-            // Old partial-stage pictures are not complete environment previews.
-            if expected.is_none() {
-                return Ok(false);
-            }
-            if path == root {
-                continue; // The root's fresh read supplied the revision and address above.
-            }
-            if &probe(path.clone()).await? != expected {
-                return Ok(false);
-            }
+        // Old partial-stage pictures are not complete environment previews.
+        if self.files.values().any(Option::is_none) {
+            return Ok(false);
         }
-        Ok(true)
+        let read: Vec<_> = self
+            .files
+            .iter()
+            .filter(|(path, _)| path.as_str() != root)
+            .map(|(path, expected)| (path.clone(), expected.clone()))
+            .collect();
+        let mut checked = stream::iter(read)
+            .map(|(path, expected)| {
+                let actual = probe(path);
+                async move { actual.await.map(|address| address == expected) }
+            })
+            .buffer_unordered(CONCURRENT_CONTRIBUTOR_CHECKS);
+        let mut unchanged = true;
+        while let Some(result) = checked.next().await {
+            unchanged &= result?;
+        }
+        Ok(unchanged)
     }
 }
 
@@ -842,6 +877,55 @@ mod tests {
                 .await,
             Ok(false)
         );
+    }
+
+    #[tokio::test]
+    async fn contributor_verification_overlaps_eight_reads_without_leaking_a_refusal() {
+        let total = CONCURRENT_CONTRIBUTOR_CHECKS + 3;
+        let mut files = BTreeMap::from([("root.usda".to_owned(), Some("root".to_owned()))]);
+        for index in 0..total {
+            files.insert(format!("layer-{index:02}.usda"), Some("part".to_owned()));
+        }
+        let uses = Uses {
+            key: "cached".to_owned(),
+            files,
+        };
+        let started = AtomicUsize::new(0);
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let first_wave = tokio::sync::Barrier::new(CONCURRENT_CONTRIBUTOR_CHECKS);
+        let check = uses.readable_unchanged("root.usda", "root", |_| async {
+            let probe = started.fetch_add(1, Ordering::Relaxed);
+            let inflight = active.fetch_add(1, Ordering::Relaxed) + 1;
+            peak.fetch_max(inflight, Ordering::Relaxed);
+            if probe < CONCURRENT_CONTRIBUTOR_CHECKS {
+                first_wave.wait().await;
+            }
+            active.fetch_sub(1, Ordering::Relaxed);
+            Ok::<_, ()>(Some("part".to_owned()))
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), check)
+                .await
+                .expect("the first eight authorized reads overlap"),
+            Ok(true)
+        );
+        assert_eq!(started.load(Ordering::Relaxed), total);
+        assert_eq!(peak.load(Ordering::Relaxed), CONCURRENT_CONTRIBUTOR_CHECKS);
+
+        let check = uses
+            .readable_unchanged("root.usda", "root", |path| async move {
+                if path == "layer-00.usda" {
+                    return Ok(Some("changed".to_owned()));
+                }
+                if path == "layer-01.usda" {
+                    tokio::task::yield_now().await;
+                    return Err("the contributor was refused");
+                }
+                Ok(Some("part".to_owned()))
+            })
+            .await;
+        assert_eq!(check, Err("the contributor was refused"));
     }
 
     fn probe(revision: &str) -> Probe {

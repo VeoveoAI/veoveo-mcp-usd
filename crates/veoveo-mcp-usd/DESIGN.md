@@ -135,7 +135,13 @@ Every call first probes the root and every dependency recorded for the kept pict
 as the current caller, at the frozen root revision. The same check precedes pictures
 returned by `list_scenes`. A missing, changed or refused contributor prevents a cache
 hit; a parent grant and previously cached bytes grant no access to a linked layer.
-Dependency addresses come from their own authorized file responses. Incomplete compositions
+Dependency addresses come from their own authorized file responses. Related
+contributors are checked concurrently at the frozen revision, with up to eight
+in one source projection. One 16-read limiter covers the actual thumbnail
+authorization probes for every caller, batch and selected preview. Within a
+batch the caller still shares one probe for each exact repository, ref and
+path. A picture is released only when every contributor has been checked.
+Incomplete compositions
 receive no environment preview. No permission or credential is cached with a picture.
 Pictures are kept under `VEOVEO_THUMBNAIL_DIRECTORY`, `/sandbox/state/thumbnails` on
 the factory's disk, by the stage's content address. For a layered stage, the key also

@@ -51,7 +51,9 @@ impl Thumbnails {
         branch: &BranchName,
     ) -> anyhow::Result<StageThumbnail> {
         let path = cover_path(&request.path);
-        let probe = reader.probe(&request.repository, branch, &path).await?;
+        let probe = self
+            .probe(reader, &request.repository, branch, &path)
+            .await?;
         let key = key(&probe).context("the cover omitted its address")?;
         let turn = self.turn(&key);
         let _turn = turn.lock().await;
