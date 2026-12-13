@@ -7896,7 +7896,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=32f1ed3ec21b04f3d90528c85e6e712515937c59#32f1ed3ec21b04f3d90528c85e6e712515937c59"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=acc9b8a92de9d06258a9b78c6d29472ea59aaf79#acc9b8a92de9d06258a9b78c6d29472ea59aaf79"
 dependencies = [
  "anyhow",
  "axum",
@@ -7948,7 +7948,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-macros"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=32f1ed3ec21b04f3d90528c85e6e712515937c59#32f1ed3ec21b04f3d90528c85e6e712515937c59"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=acc9b8a92de9d06258a9b78c6d29472ea59aaf79#acc9b8a92de9d06258a9b78c6d29472ea59aaf79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7988,7 +7988,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-artifact"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=fd86d9f6ef11c66b6fc63d7f8ad9219feb7aa905#fd86d9f6ef11c66b6fc63d7f8ad9219feb7aa905"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=2de76b663cfb7cfcc431ec8a76055b56d826802d#2de76b663cfb7cfcc431ec8a76055b56d826802d"
 dependencies = [
  "bytes",
  "chrono",
