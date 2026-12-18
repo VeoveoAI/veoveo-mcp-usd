@@ -10,7 +10,7 @@ stage to a PNG in Artifact on the GPU, and serves the WASM viewer the Hub opens 
 
 | Path | Purpose |
 |---|---|
-| `Dockerfile` | The `dev` environment and the `check` gate |
+| `Dockerfile` | The `dev` environment and the `check` stage |
 | `openshell/` | The factory's image, with the GPU opt-in, and `run`, which builds the viewer and the server and runs the server |
 | `env/profile.d/rust.sh` | Toolchain variables for login shells inside the environment |
 | `rust-toolchain.toml`, `rustfmt.toml`, `clippy.toml` | The pinned toolchain and code rules |
@@ -37,7 +37,9 @@ The crate's [`DESIGN.md`](crates/veoveo-mcp-usd/DESIGN.md) describes the domain,
 `ui://usd/scenes` is a small App that lists the same scenes and opens each in the viewer. `tests/mcp.rs` calls the server
 through the SDK's in-process test Hub, with the permissions each case grants.
 
-## Gate
+## Checks
+
+Docker is a recommended option for running component checks.
 
 ```sh
 docker build --target check .

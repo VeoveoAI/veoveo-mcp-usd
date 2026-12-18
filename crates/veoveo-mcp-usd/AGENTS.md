@@ -30,4 +30,4 @@ WASM viewer the Hub opens USD files with.
 - `cargo test -p veoveo-mcp-usd --no-default-features --features contract`
   checks the contract alone.
 - `tests/mcp.rs` calls the server through the SDK's test Hub.
-- `docker build --target check .` runs the gate.
+- `docker build --target check .` is a recommended option for component checks.
