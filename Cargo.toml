@@ -13,14 +13,14 @@ publish = false
 [workspace.dependencies]
 tempfile = "=3.27.0"
 # veoveo-core, pinned to one revision for every core crate.
-veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
-veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
-veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
+veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "4e281388302855aad16ea8115b103f14dea69d46" }
+veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "4e281388302855aad16ea8115b103f14dea69d46" }
+veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "4e281388302855aad16ea8115b103f14dea69d46" }
 # The Rust SDK for Veoveo MCP servers: the contract feature for declarations, the server
 # feature for hosting, registration and the forwarded identity.
-veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "92a2990d5036cc25e4f6a392a3d58b7762c27494", default-features = false }
+veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "ce8f8273772eaa6e5ca386065d6e68afb207952e", default-features = false }
 # Artifact's client, which stores a render's PNG. It pins this SDK revision, so the two move together.
-veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "5cd04d50b582bd4b361612b4e3c40ac18d16ddbf", default-features = false }
+veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "4ae8577b28883374ed1ca5b600e9f69af217cbc6", default-features = false }
 
 # The App's look and its gallery.
 veoveo-hub-ui = { git = "https://github.com/VeoveoAI/veoveo-hub-ui", rev = "5000cec43cd168fafbb7f81dd08bd5526b3cd682" }

@@ -7881,7 +7881,7 @@ dependencies = [
 [[package]]
 name = "veoveo-audit-contract"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "chrono",
  "iri-string",
@@ -7896,7 +7896,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=92a2990d5036cc25e4f6a392a3d58b7762c27494#92a2990d5036cc25e4f6a392a3d58b7762c27494"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=ce8f8273772eaa6e5ca386065d6e68afb207952e#ce8f8273772eaa6e5ca386065d6e68afb207952e"
 dependencies = [
  "anyhow",
  "axum",
@@ -7936,6 +7936,7 @@ dependencies = [
  "veoveo-audit-contract",
  "veoveo-hub-sdk-macros",
  "veoveo-jose",
+ "veoveo-rhai",
  "veoveo-skills",
  "veoveo-store",
  "veoveo-task",
@@ -7948,7 +7949,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-macros"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=92a2990d5036cc25e4f6a392a3d58b7762c27494#92a2990d5036cc25e4f6a392a3d58b7762c27494"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=ce8f8273772eaa6e5ca386065d6e68afb207952e#ce8f8273772eaa6e5ca386065d6e68afb207952e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7963,7 +7964,7 @@ source = "git+https://github.com/VeoveoAI/veoveo-hub-ui?rev=5000cec43cd168fafbb7
 [[package]]
 name = "veoveo-jose"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -7977,7 +7978,7 @@ dependencies = [
 [[package]]
 name = "veoveo-macros"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7988,7 +7989,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-artifact"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=5cd04d50b582bd4b361612b4e3c40ac18d16ddbf#5cd04d50b582bd4b361612b4e3c40ac18d16ddbf"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=4ae8577b28883374ed1ca5b600e9f69af217cbc6#4ae8577b28883374ed1ca5b600e9f69af217cbc6"
 dependencies = [
  "bytes",
  "chrono",
@@ -8046,9 +8047,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "veoveo-rhai"
+version = "0.1.0"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "veoveo-types",
+]
+
+[[package]]
 name = "veoveo-skills"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "serde_json",
  "sha2 0.11.0",
@@ -8060,7 +8073,7 @@ dependencies = [
 [[package]]
 name = "veoveo-store"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -8084,7 +8097,7 @@ dependencies = [
 [[package]]
 name = "veoveo-task"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "async-stream",
  "base64 0.23.1",
@@ -8110,7 +8123,7 @@ dependencies = [
 [[package]]
 name = "veoveo-task-contract"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "schemars",
  "serde",
@@ -8121,7 +8134,7 @@ dependencies = [
 [[package]]
 name = "veoveo-types"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -8140,7 +8153,7 @@ dependencies = [
 [[package]]
 name = "veoveo-usage"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "chrono",
  "serde_json",
@@ -8155,7 +8168,7 @@ dependencies = [
 [[package]]
 name = "veoveo-usage-contract"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-core?rev=559157ce1223890edf94b581446b611431d9b0a1#559157ce1223890edf94b581446b611431d9b0a1"
+source = "git+https://github.com/VeoveoAI/veoveo-core?rev=4e281388302855aad16ea8115b103f14dea69d46#4e281388302855aad16ea8115b103f14dea69d46"
 dependencies = [
  "chrono",
  "schemars",
