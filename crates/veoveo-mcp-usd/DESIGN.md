@@ -9,6 +9,10 @@ a USD file with. It reads every scene as the person who asked, through the Hub, 
 A scene is an ordinary folder at the top level of a repository, whose root stage is `{folder}/{folder}.usd`, `.usda`,
 `.usdc` or `.usdz`. There is no manifest. The files are ordinary Lore files, pushed with Lore.
 
+Stage readers use the Artifact client for authorized source reads through the shared MCP contracts.
+Keep the Git revision of the Hub SDK aligned across these contracts and
+their consumers so they share one set of Rust request and resource types.
+
 ## Copied Crates
 
 `crates/usd_bevy` and `crates/usd_macro` are copied from `bevy_openusd`, with the tests' `assets/`, and
