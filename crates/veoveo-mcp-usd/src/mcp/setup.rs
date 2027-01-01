@@ -88,7 +88,28 @@ mod tests {
     #[test]
     fn the_setup_round_trips_every_resource_and_template() {
         let setup = &*super::SERVER_SETUP;
-        assert_eq!(setup.resources().len(), 5);
-        assert_eq!(setup.resource_templates().len(), 1);
+        let mut resources: Vec<_> = setup
+            .resources()
+            .iter()
+            .map(|resource| resource.descriptor().uri.clone())
+            .collect();
+        resources.sort_unstable();
+        assert_eq!(
+            resources,
+            [
+                "ui://usd/scenes",
+                "usd://contract",
+                "usd://docs",
+                "usd://docs/agents",
+                "usd://docs/design",
+                "usd://scene-collections/examples",
+            ]
+        );
+        let templates: Vec<_> = setup
+            .resource_templates()
+            .iter()
+            .map(|template| template.descriptor().uri_template.clone())
+            .collect();
+        assert_eq!(templates, ["usd://docs/{doc_id}"]);
     }
 }

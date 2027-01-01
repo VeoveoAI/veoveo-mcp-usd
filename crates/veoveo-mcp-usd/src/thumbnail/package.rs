@@ -55,7 +55,7 @@ impl Thumbnails {
             );
             return Ok(picture);
         }
-        if self.failed_lately(&key).await.is_some() {
+        if self.package_failed_lately(&key).await.is_some() {
             return Ok(StageThumbnail::default());
         }
         let _permit = self.permits.acquire().await?;

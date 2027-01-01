@@ -13,7 +13,6 @@ use tokio::sync::{OnceCell, Semaphore};
 
 use super::{
     Thumbnails, Uses, authored, cached_jpeg, cover_path, empty, key, package, ready_picture,
-    unavailable_picture,
 };
 use crate::{
     contract::{
@@ -180,7 +179,11 @@ impl Thumbnails {
             let probe = local_probe(&request, address)?;
             let manifest = self.uses_path(&request.repository, &probe, root);
             let bytes = read_bounded(&manifest, INITIAL_MANIFEST_BYTES)?;
-            verified_uses(&request, &probe, files, &bytes)?.key
+            let uses = verified_uses(&request, &probe, files, &bytes)?;
+            if uses.no_visible_geometry_at.is_some() {
+                return None;
+            }
+            uses.key
         };
         let picture = self.path(&picture_key, request.size);
         let bytes = read_bounded(&picture, INITIAL_JPEG_BYTES)?;
@@ -269,20 +272,15 @@ impl Thumbnails {
         let bytes = match noted {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let key = key(&request.repository, &probe, root);
-                return Some(
-                    self.failed_lately(&key)
-                        .await
-                        .map_or_else(|| empty(ThumbnailStatus::Pending), unavailable_picture),
-                );
+                return Some(empty(ThumbnailStatus::Pending));
             }
             Err(_) => return None,
         };
         let uses = verified_uses(request, &probe, files, &bytes)?;
         Some(
-            self.kept(&uses.key, request.size)
+            self.verified_preview(&uses, request.size)
                 .await
-                .map_or_else(|| empty(ThumbnailStatus::Pending), ready_picture),
+                .unwrap_or_else(|| empty(ThumbnailStatus::Pending)),
         )
     }
 }
@@ -314,9 +312,9 @@ fn verified_uses(
 mod tests {
     use super::*;
     use crate::{
-        contract::{RepositorySummary, StagePath},
+        contract::{BranchName, RepositorySummary, StagePath, ThumbnailUnavailable},
         hub::{EntryKind, TreeEntry},
-        thumbnail::keep_image,
+        thumbnail::{RETRY_AFTER, keep_image, unavailable_picture},
     };
 
     fn entry(path: &str, kind: EntryKind, address: Option<&str>) -> TreeEntry {
@@ -326,6 +324,117 @@ mod tests {
             size: None,
             address: address.map(str::to_owned),
         }
+    }
+
+    #[tokio::test]
+    async fn root_access_alone_cannot_reveal_a_cached_composition_outcome() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Thumbnails::new(directory.path().to_owned()).unwrap();
+        let scenes = Scenes::default();
+        let revision = "a".repeat(64);
+        let request = ThumbnailRequest {
+            repository: RepositoryId::parse("fixture").unwrap(),
+            branch: BranchName::parse(format!("@{revision}")).unwrap(),
+            path: StagePath::parse("root.usda").unwrap(),
+            size: ThumbnailSize::Small,
+        };
+        let repository = &request.repository;
+        let root = request.path.as_str();
+        let entries = [
+            entry(root, EntryKind::File, Some("stage")),
+            entry("external", EntryKind::Link, None),
+            entry("external/part.usda", EntryKind::File, Some("layer")),
+        ];
+        scenes.remember_local(repository, Some(&revision), &entries);
+        let files = scenes.local_files(repository, &request.branch).unwrap();
+        let probe = local_probe(&request, "stage").unwrap();
+        let key = key(repository, &probe, root);
+        std::fs::write(cache.failed_path(&key), b"no_visible_geometry").unwrap();
+        let answer = cache
+            .local_rendered(&request, &files, "stage")
+            .await
+            .unwrap();
+        assert_eq!(answer, empty(ThumbnailStatus::Pending));
+
+        let mut uses = Uses {
+            key: key.clone(),
+            no_visible_geometry_at: Some(std::time::SystemTime::now()),
+            files: [
+                (root.to_owned(), Some("stage".to_owned())),
+                ("external/part.usda".to_owned(), Some("layer".to_owned())),
+            ]
+            .into(),
+        };
+        let note = cache.uses_path(repository, &probe, root);
+        let record =
+            |uses: &Uses| std::fs::write(&note, serde_json::to_vec(uses).unwrap()).unwrap();
+        record(&uses);
+        // The folder's link and a stale JPEG cannot answer for the layer.
+        std::fs::write(cache.path(&key, request.size), b"unrelated old image").unwrap();
+        assert!(
+            cache
+                .local_rendered(&request, &files, "stage")
+                .await
+                .is_none()
+        );
+        let allowed = |path: String| {
+            assert_eq!(path, "external/part.usda");
+            std::future::ready(Ok::<_, ()>(Some("layer".to_owned())))
+        };
+        let empty_stage = unavailable_picture(ThumbnailUnavailable::NoVisibleGeometry);
+        assert_eq!(
+            cache.reuse(&request, &probe, allowed).await,
+            Ok(Some(empty_stage.clone()))
+        );
+        assert_eq!(
+            cache
+                .reuse(&request, &probe, |_| std::future::ready(Err(())))
+                .await,
+            Err(())
+        );
+        assert_eq!(
+            cache
+                .reuse(&request, &probe, |_| std::future::ready(Ok::<_, ()>(Some(
+                    "new".to_owned()
+                ))))
+                .await,
+            Ok(None)
+        );
+        assert_eq!(
+            cache.reuse(&request, &probe, allowed).await,
+            Ok(Some(empty_stage.clone()))
+        );
+
+        // A direct file address can prove the observation without a network probe.
+        let entries = [
+            entry(root, EntryKind::File, Some("stage")),
+            entry("external", EntryKind::Directory, None),
+            entry("external/part.usda", EntryKind::File, Some("layer")),
+        ];
+        let direct = Scenes::default();
+        direct.remember_local(repository, Some(&revision), &entries);
+        let files = direct.local_files(repository, &request.branch).unwrap();
+        assert_eq!(
+            cache.local_rendered(&request, &files, "stage").await,
+            Some(empty_stage)
+        );
+        assert!(
+            cache
+                .read_initial_picture(request.clone(), &files, false)
+                .is_none()
+        );
+        uses.no_visible_geometry_at = Some(std::time::SystemTime::now() - RETRY_AFTER);
+        record(&uses);
+        assert_eq!(cache.reuse(&request, &probe, allowed).await, Ok(None));
+        assert_eq!(
+            cache.local_rendered(&request, &files, "stage").await,
+            Some(empty(ThumbnailStatus::Pending))
+        );
+        assert!(
+            cache
+                .read_initial_picture(request.clone(), &files, false)
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -364,6 +473,7 @@ mod tests {
                 key(&repository, &probe, path.as_str())
             };
             let mut uses = Uses {
+                no_visible_geometry_at: None,
                 key: key.clone(),
                 files: [(path.as_str().to_owned(), Some(probe.address.clone()))].into(),
             };

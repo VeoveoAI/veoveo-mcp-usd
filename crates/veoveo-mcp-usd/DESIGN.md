@@ -76,6 +76,7 @@ The server answers these questions for a caller:
 | Tool, for Apps | `preview_thumbnail` | `usd.stages.read` | A single draw result with a picture or a specific unavailable or retryable state |
 | Tool, for Thumb | `thumbnail_package` | `usd.stages.read` | A picture of a self-contained USDZ in Artifact, under the caller's Artifact grant |
 | App | `ui://usd/scenes` | `usd.stages.read` | The scene browser |
+| Resource | `usd://scene-collections/examples` | `usd.stages.read` | The server's own scene collection, declared through the same publication contract as any other provider |
 | Public route | `/usd/viewer/` | None; it holds only the viewer's published files | The viewer, for `usd`, `usda`, `usdc` and `usdz` |
 | Resource | `usd://docs`, `usd://docs/{doc_id}`, `usd://contract` | `usd.stages.read` | The embedded documents and the contract declaration |
 | Skill | `skill://usd/view-stages/SKILL.md` | `usd.stages.read` | The skill's manifest from `skills/get` and each file's text from `resources/read` |
@@ -173,8 +174,17 @@ the selected location.
 
 Calls for one stage wait for one draw. Four stages draw at once, each with
 a 180-second child-process limit. A composition that the renderer determined has no
-visible geometry is recorded for an hour. A transient read or render error can be
-retried. Thumbnails add nothing to a person's library.
+visible geometry is recorded for an hour. That observation requires the same
+proof of every contributor as a picture. A root-only failure marker cannot
+establish what a composition contained. If a contributor can no longer be
+verified, withhold the observation and any picture. A transient read or
+render error can be retried. Thumbnails add nothing to a person's library.
+
+Check both the ready batch and the selected preview with a readable root
+and a withdrawn layer. Restore the layer, change its content and expire
+the observation in separate checks. A negative result must never select
+an old JPEG. Count renderer launches at child creation. A missing
+dependency can end preparation without starting a renderer.
 
 `thumbnail_package` uses the same renderer for an immutable USDZ in Artifact.
 Every call reads the artifact record as the current caller before using a kept
@@ -302,7 +312,12 @@ Related files opens the Repo Files gallery at the same repository revision
 and containing folder.
 
 The [shared gallery](https://github.com/VeoveoAI/veoveo-hub-ui) provides the interface,
-and `assets/scenes.js` adapts the USD tools. Open uses `ui/open-link` to
+and `assets/scenes.js` adapts the USD tools. Each startup passes its own
+assembled document directly to `AppHtml::new`. Concurrent startups must
+produce complete documents. The SDK validates the bytes and the resource
+route checks access on every read. Restoring a saved location checks the
+published scene again even if its card is still visible.
+Open uses `ui/open-link` to
 `/view/lore/{repository}/{branch}/{path}`.
 
 ### The Viewer

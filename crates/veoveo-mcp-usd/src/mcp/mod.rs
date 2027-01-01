@@ -63,7 +63,7 @@ const APP_ADAPTER: &str = include_str!("../../assets/scenes.js");
 
 /// The App's document.
 pub fn app_document() -> std::io::Result<AppHtml> {
-    AppHtml::load(&veoveo_hub_ui::gallery_file(APP_TITLE, APP_ADAPTER)?)
+    AppHtml::new(veoveo_hub_ui::gallery(APP_TITLE, APP_ADAPTER))
 }
 
 pub fn force_setup() {

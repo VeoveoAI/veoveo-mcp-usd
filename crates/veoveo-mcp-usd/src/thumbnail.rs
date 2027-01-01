@@ -122,32 +122,24 @@ impl Thumbnails {
             return Ok(ready_picture(picture));
         }
         let key = key(&request.repository, &probe, request.path.as_str());
-        if let Some(found) = self.picture(reader, request, &probe, &branch).await {
+        if let Some(found) = self.cached_preview(reader, request, &probe, &branch).await {
             tracing::info!(
                 outcome = "cache_hit",
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "usd thumbnail"
             );
-            return Ok(ready_picture(found));
+            return Ok(found);
         }
         let queued = Instant::now();
         let turn = self.turn(&key);
         let _turn = turn.lock().await;
-        if let Some(found) = self.picture(reader, request, &probe, &branch).await {
+        if let Some(found) = self.cached_preview(reader, request, &probe, &branch).await {
             tracing::info!(
                 outcome = "cache_hit_after_wait",
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "usd thumbnail"
             );
-            return Ok(ready_picture(found));
-        }
-        if let Some(reason) = self.failed_lately(&key).await {
-            tracing::info!(
-                outcome = "known_failure",
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "usd thumbnail"
-            );
-            return Ok(unavailable_picture(reason));
+            return Ok(found);
         }
         let Ok(_permit) = self.permits.acquire().await else {
             return Ok(empty(ThumbnailStatus::Error));
@@ -155,7 +147,7 @@ impl Thumbnails {
         let reading = Instant::now();
         tracing::info!(
             queue_ms = queued.elapsed().as_millis() as u64,
-            "usd thumbnail draw started"
+            "usd thumbnail gathering started"
         );
         let gathered = match stage::gather(
             reader,
@@ -203,7 +195,7 @@ impl Thumbnails {
             ));
         }
         match self.draw(reader, request, gathered, &probe, &key).await {
-            Ok(draw_ms) => {
+            Ok(Some(draw_ms)) => {
                 tracing::info!(
                     outcome = "drawn",
                     gather_ms,
@@ -216,8 +208,7 @@ impl Thumbnails {
                     .await
                     .map_or_else(|| empty(ThumbnailStatus::Error), ready_picture))
             }
-            Err(error) if error.is::<NoVisibleGeometry>() => {
-                let _ = tokio::fs::write(self.failed_path(&key), b"no_visible_geometry").await;
+            Ok(None) => {
                 tracing::info!(
                     outcome = "no_visible_geometry",
                     gather_ms,
@@ -383,16 +374,9 @@ impl Thumbnails {
             })
             .await;
         match picture {
-            Ok(Some(picture)) => ready_picture(picture),
+            Ok(Some(answer)) => answer,
             Err(_) => empty(ThumbnailStatus::Error),
-            Ok(None) => {
-                let key = key(&request.repository, &probe, root);
-                if let Some(reason) = self.failed_lately(&key).await {
-                    unavailable_picture(reason)
-                } else {
-                    empty(ThumbnailStatus::Pending)
-                }
-            }
+            Ok(None) => empty(ThumbnailStatus::Pending),
         }
     }
 
@@ -437,13 +421,13 @@ impl Thumbnails {
         probe_address(self.probe(reader, repository, branch, path).await)
     }
 
-    async fn picture(
+    async fn cached_preview(
         &self,
         reader: &Reader,
         request: &ThumbnailRequest,
         probe: &Probe,
         branch: &BranchName,
-    ) -> Option<StageThumbnail> {
+    ) -> Option<ReadyThumbnail> {
         self.reuse(request, probe, |path| async move {
             self.address_now(reader, &request.repository, branch, &path)
                 .await
@@ -458,13 +442,22 @@ impl Thumbnails {
         Some(cached_jpeg(bytes))
     }
 
-    /// A new tip can use the same complete picture when every contributor is readable and unchanged.
+    /// Only after the current reader has proved the complete composition.
+    async fn verified_preview(&self, uses: &Uses, size: ThumbnailSize) -> Option<ReadyThumbnail> {
+        if let Some(when) = uses.no_visible_geometry_at {
+            return (when.elapsed().ok()? < RETRY_AFTER)
+                .then(|| unavailable_picture(ThumbnailUnavailable::NoVisibleGeometry));
+        }
+        self.kept(&uses.key, size).await.map(ready_picture)
+    }
+
+    /// A new tip can reuse an observation only while all contributors are readable and unchanged.
     async fn reuse<F, Fut, E>(
         &self,
         request: &ThumbnailRequest,
         probe: &Probe,
         read: F,
-    ) -> Result<Option<StageThumbnail>, E>
+    ) -> Result<Option<ReadyThumbnail>, E>
     where
         F: FnMut(String) -> Fut,
         Fut: Future<Output = Result<Option<String>, E>>,
@@ -477,19 +470,15 @@ impl Thumbnails {
         let Ok(uses) = serde_json::from_slice::<Uses>(&noted) else {
             return Ok(None);
         };
-        if package(root) {
-            return if uses.key == key(&request.repository, probe, root)
-                && uses.self_contained(&probe.address)
-            {
-                Ok(self.kept(&uses.key, request.size).await)
-            } else {
-                Ok(None)
-            };
+        let verified = if package(root) {
+            uses.key == key(&request.repository, probe, root) && uses.self_contained(&probe.address)
+        } else {
+            uses.readable_unchanged(root, &probe.address, read).await?
+        };
+        if !verified {
+            return Ok(None);
         }
-        if uses.readable_unchanged(root, &probe.address, read).await? {
-            return Ok(self.kept(&uses.key, request.size).await);
-        }
-        Ok(None)
+        Ok(self.verified_preview(&uses, request.size).await)
     }
 
     /// What a stage's picture depends on, by the stage's content.
@@ -502,7 +491,9 @@ impl Thumbnails {
         self.directory.join(format!("{name}.uses"))
     }
 
-    async fn failed_lately(&self, key: &str) -> Option<ThumbnailUnavailable> {
+    /// Only the Artifact path uses a marker. It first checks the immutable package
+    /// as the current reader and the package must be self-contained.
+    async fn package_failed_lately(&self, key: &str) -> Option<ThumbnailUnavailable> {
         let path = self.failed_path(key);
         let metadata = tokio::fs::metadata(&path).await.ok()?;
         let age = metadata
@@ -520,6 +511,7 @@ impl Thumbnails {
         }
     }
 
+    /// A completed render returns its elapsed time, or None for no visible geometry.
     async fn draw(
         &self,
         reader: &Reader,
@@ -527,14 +519,17 @@ impl Thumbnails {
         gathered: stage::Gathered,
         probe: &Probe,
         key: &str,
-    ) -> anyhow::Result<u64> {
+    ) -> anyhow::Result<Option<u64>> {
         let read: Vec<String> = gathered.files.keys().cloned().collect();
         let folder = tempfile::tempdir().context("making the picture's temporary folder")?;
-        let drawn = draw_frame(folder.path(), gathered).await?;
+        let drawn = match draw_frame(folder.path(), gathered).await {
+            Ok(drawn) => Some(drawn),
+            Err(error) if error.is::<NoVisibleGeometry>() => None,
+            Err(error) => return Err(error),
+        };
         let small = self.path(key, ThumbnailSize::Small);
         let large = self.path(key, ThumbnailSize::Large);
-        let output = drawn.output;
-        let milliseconds = drawn.milliseconds;
+        let milliseconds = drawn.as_ref().map(|frame| frame.milliseconds);
         // Failure to authorize/note any contributor prevents future cache hits.
         let branch = stage::frozen_branch(probe.revision.as_deref())?;
         let branch = &branch;
@@ -553,11 +548,16 @@ impl Thumbnails {
             addresses.get(request.path.as_str()) == Some(&probe.address),
             "the root address changed after drawing"
         );
-        let uses = Uses::of(key, read, Vec::new(), &addresses);
+        let mut uses = Uses::of(key, read, Vec::new(), &addresses);
+        if drawn.is_none() {
+            uses.no_visible_geometry_at = Some(SystemTime::now());
+        }
         let noted = serde_json::to_vec(&uses)?;
         let manifest = self.uses_path(&request.repository, probe, request.path.as_str());
         tokio::task::spawn_blocking(move || {
-            keep(&output, &small, &large)?;
+            if let Some(frame) = drawn {
+                keep(&frame.output, &small, &large)?;
+            }
             publish(&manifest, |file| {
                 file.write_all(&noted).context("writing picture source")
             })
@@ -671,6 +671,8 @@ fn probe_address<E: Borrow<HubError>>(answer: Result<Probe, E>) -> Result<Option
 struct Uses {
     key: String,
     files: BTreeMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    no_visible_geometry_at: Option<SystemTime>,
 }
 
 impl Uses {
@@ -707,6 +709,7 @@ impl Uses {
         Self {
             key: key.to_owned(),
             files,
+            no_visible_geometry_at: None,
         }
     }
 
@@ -842,6 +845,7 @@ mod tests {
             ("parts/texture.png", "unchanged-texture"),
         ]);
         let mut uses = Uses {
+            no_visible_geometry_at: None,
             key: "cache".to_owned(),
             files: source
                 .iter()
@@ -956,6 +960,7 @@ mod tests {
             files.insert(format!("layer-{index:02}.usda"), Some("part".to_owned()));
         }
         let uses = Uses {
+            no_visible_geometry_at: None,
             key: "cached".to_owned(),
             files,
         };
@@ -1035,6 +1040,7 @@ mod tests {
         let manifest = thumbnails.uses_path(&first, &original, original_path);
         assert_eq!(manifest, thumbnails.uses_path(&other, &alias, alias_path));
         let mut uses = Uses {
+            no_visible_geometry_at: None,
             key: picture.clone(),
             files: BTreeMap::from([(original_path.to_owned(), Some(original.address.clone()))]),
         };
@@ -1048,14 +1054,14 @@ mod tests {
         std::fs::write(&manifest, serde_json::to_vec(&uses).unwrap()).unwrap();
         let no_external_reads =
             |_| async { panic!("a self-contained package needs no additional content reads") };
-        let ready: Result<Option<StageThumbnail>, HubError> =
+        let ready: Result<Option<ReadyThumbnail>, HubError> =
             thumbnails.reuse(&request, &alias, no_external_reads).await;
         assert!(ready.unwrap().is_some());
 
         uses.files
             .insert("a/shared.usda".to_owned(), Some("external".to_owned()));
         std::fs::write(&manifest, serde_json::to_vec(&uses).unwrap()).unwrap();
-        let ready: Result<Option<StageThumbnail>, HubError> =
+        let ready: Result<Option<ReadyThumbnail>, HubError> =
             thumbnails.reuse(&request, &alias, no_external_reads).await;
         assert!(ready.unwrap().is_none());
     }
@@ -1131,18 +1137,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failure_is_left_for_a_while() {
+    async fn an_artifact_package_failure_is_left_for_a_while() {
         let folder = tempfile::tempdir().unwrap();
         let thumbnails = Thumbnails::new(folder.path().to_owned()).unwrap();
-        assert_eq!(thumbnails.failed_lately("k").await, None);
+        assert_eq!(thumbnails.package_failed_lately("k").await, None);
         std::fs::write(thumbnails.failed_path("k"), b"").unwrap();
         assert_eq!(
-            thumbnails.failed_lately("k").await,
+            thumbnails.package_failed_lately("k").await,
             Some(ThumbnailUnavailable::RenderFailed)
         );
         std::fs::write(thumbnails.failed_path("k"), b"no_visible_geometry").unwrap();
         assert_eq!(
-            thumbnails.failed_lately("k").await,
+            thumbnails.package_failed_lately("k").await,
             Some(ThumbnailUnavailable::NoVisibleGeometry)
         );
     }
