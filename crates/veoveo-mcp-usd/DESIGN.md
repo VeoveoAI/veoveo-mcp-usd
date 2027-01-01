@@ -228,6 +228,11 @@ binds the ordered rows to the selected providers, their serving revisions,
 the chosen content revisions and the query. Each page rechecks the caller.
 A changed selection, search or layer classification returns `restart`
 without rows. The gallery starts a fresh listing. A cursor grants no access.
+The gallery requests a minute recheck of a settled visible listing through
+`list_scenes`. Keep the shorter retries during indexing or incomplete
+coverage. Verify that an idle withdrawal clears the removed cards and
+an unauthorized preview, that an unchanged listing preserves navigation,
+and that returning collections appear through the same filtered request.
 
 `ui://usd/scenes` requests `metadata_only` so names need no drawing.
 The first unfiltered page requests up to eight `ready_previews`. The listing

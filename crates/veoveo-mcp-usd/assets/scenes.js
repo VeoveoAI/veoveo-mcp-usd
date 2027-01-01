@@ -63,7 +63,7 @@ veoveoGallery((ui) => {
           ? [{ ...scene.picture, key: items[index].key }] : []),
         nextCursor,
         notice: incomplete ? "Some collections are unavailable. Showing the scenes that could be verified." : "",
-        recheckAfter: indexing ? 2500 : incomplete ? 10000 : null,
+        recheckAfter: indexing ? 2500 : incomplete ? 10000 : 60000,
         empty: search ? "No scenes match this search." : "No published scenes are available.",
       };
     },
