@@ -147,6 +147,12 @@ async fn the_app_lists_scenes_through_the_bridge_and_opens_them_with_a_link() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let reader = hub(&[StagesRead]);
         let resources = reader.rpc("resources/list", json!({})).await;
+        let listed = resources["result"]["resources"].as_array().unwrap();
+        let collection = listed
+            .iter()
+            .find(|r| r["uri"] == "usd://scene-collections/examples")
+            .unwrap();
+        assert_eq!(collection["_meta"]["ai.veoveo/usd"]["root"], "assets");
         let app = resources["result"]["resources"]
             .as_array()
             .unwrap_or_else(|| panic!("{resources}"))
@@ -160,6 +166,8 @@ async fn the_app_lists_scenes_through_the_bridge_and_opens_them_with_a_link() {
         let html = document["result"]["contents"][0]["text"]
             .as_str()
             .unwrap_or_else(|| panic!("{document}"));
+        assert!(!html.contains("all: true"));
+        assert!(!html.contains("const BRANCH ="));
         for needle in [
             "ui/initialize",
             "list_scenes",

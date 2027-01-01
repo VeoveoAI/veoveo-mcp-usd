@@ -30,6 +30,8 @@ pub struct Hub {
 /// Why a call to the Hub produced no answer.
 #[derive(Debug, thiserror::Error)]
 pub enum HubError {
+    #[error("the selected exact revision was unavailable")]
+    Revision,
     /// The SDK obtained no bearer for the caller.
     #[error("no token for the caller: {0}")]
     Bearer(#[from] CallError),

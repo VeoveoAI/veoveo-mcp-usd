@@ -1,6 +1,5 @@
 // Use any already verified first-page pictures, then check as cards come into view.
 veoveoGallery((ui) => {
-  const BRANCH = "main";
   const sourceOf = ({ repository, branch, path, authoredCover }) => ({
     repository, branch, path, ...(authoredCover ? { authored_cover: true } : {}),
   });
@@ -12,7 +11,8 @@ veoveoGallery((ui) => {
   };
   const itemOf = (scene) => {
     const { revision, path } = scene;
-    const branch = revision ? `@${revision}` : BRANCH;
+    if (!/^[a-f0-9]{64}$/.test(revision)) throw new Error("The scene has no exact revision.");
+    const branch = `@${revision}`;
     const repository = scene.repository.id;
     const context = parentOf(path).split("/").slice(-3).join("/");
     return {
@@ -24,7 +24,7 @@ veoveoGallery((ui) => {
       authoredCover: scene.authoredCover,
       group: scene.repository.name,
       about: [context, ui.size(scene.size)].filter(Boolean).join(" · "),
-      fields: { repository: scene.repository, branch: BRANCH, revision, path, size: scene.size },
+      fields: { repository: scene.repository, revision, path, size: scene.size },
       repository,
       branch,
       revision,
@@ -48,21 +48,23 @@ veoveoGallery((ui) => {
     refresh: true,
     modes: [{ value: "scenes", label: "Scenes" }, { value: "layers", label: "All USD layers" }],
     list: async ({ search, cursor, mode }) => {
-      const asked = { all: true, metadata_only: true };
+      const asked = { metadata_only: true };
       if (mode === "layers") asked.include_layers = true;
       if (search) asked.search = search;
       if (cursor) asked.cursor = cursor;
       if (initialList && !asked.include_layers && !search && !cursor) asked.ready_previews = 8;
       initialList = false;
-      const { scenes = [], next, indexing } = await ui.tool("list_scenes", asked);
+      const { scenes = [], next, indexing, restart, incomplete } = await ui.tool("list_scenes", asked);
+      if (restart) return { restart: true };
       const items = scenes.map(itemOf);
       return {
         items,
         pictures: scenes.flatMap((scene, index) => scene.picture
           ? [{ ...scene.picture, key: items[index].key }] : []),
         next,
-        recheckAfter: indexing ? 2500 : null,
-        empty: search ? "No scenes match this search." : "No repository you can read holds a scene.",
+        notice: incomplete ? "Some collections are unavailable. Showing the scenes that could be verified." : "",
+        recheckAfter: indexing ? 2500 : incomplete ? 10000 : null,
+        empty: search ? "No scenes match this search." : "No published scenes are available.",
       };
     },
     thumbnails: async (items, size) => {

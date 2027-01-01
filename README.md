@@ -29,7 +29,7 @@ The crate's [`DESIGN.md`](crates/veoveo-mcp-usd/DESIGN.md) describes the domain,
 
 | Tool | Does |
 |---|---|
-| `list_scenes` | The repositories you can read, or the scenes of one |
+| `list_scenes` | Published collections from active MCP providers at their exact selected revisions |
 | `inspect_stage` | What a stage holds, read with `openusd` in the server, as you, with no checkout or disk |
 | `render_stage` | A Task that draws one frame on the GPU and stores a PNG in Artifact |
 | `thumbnail` | A picture of a stage for a gallery, drawn once on the GPU and kept by its content |

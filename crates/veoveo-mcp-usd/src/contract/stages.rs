@@ -9,8 +9,6 @@ use super::{BranchName, PrimPath, RepositoryId, StagePath, UsdProvider};
 pub const STAGE_FORMAT: &str = "https://veoveo.ai/formats/usd-stage";
 /// The format of a finished render.
 pub const RENDERED_FORMAT: &str = "https://veoveo.ai/formats/usd-render";
-/// The branch `list_scenes` reads when none is named.
-pub const DEFAULT_BRANCH: &str = "main";
 /// The most entries one list of a report holds.
 pub const MAX_LISTED: usize = 500;
 
@@ -19,15 +17,12 @@ pub const MAX_LISTED: usize = 500;
 #[serde(deny_unknown_fields)]
 #[veoveo_hub_sdk::tool(provider = UsdProvider, output = SceneListing, name = "list_scenes")]
 pub struct ListScenesRequest {
-    /// The repository whose scenes to list. Without one, lists the repositories you can read.
+    /// Filter publications to this repository and exact revision together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<RepositoryId>,
-    /// The branch to read; `main` by default.
+    /// The exact @revision returned for the selected scene. A branch tip is invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<BranchName>,
-    /// The scenes of every repository you can read, instead of naming one.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub all: bool,
     /// Find scenes whose name holds this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
@@ -40,7 +35,7 @@ pub struct ListScenesRequest {
     /// Return the browser's scene catalog without checking for kept pictures.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub metadata_only: bool,
-    /// First-page small cache hits, at most eight, for an unfiltered metadata listing of all repositories.
+    /// First-page small cache hits, at most eight, for an unfiltered metadata listing of published scenes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_previews: Option<u32>,
     /// Include supporting USD layers in the browser catalog.
@@ -70,13 +65,13 @@ pub struct Scene {
     /// The bytes of the folder, as the Hub lists them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
-    /// The repository it is in, when `all` asked for every repository's.
+    /// The repository containing the published stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<RepositorySummary>,
-    /// Its small picture, when `all` or a page has one ready.
+    /// Its small picture, when the page has one ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<StageThumbnail>,
-    /// The exact repository revision for a browser catalog item.
+    /// The exact repository revision selected by the publisher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     /// The browser found this file as a supporting layer of another scene.
@@ -90,19 +85,16 @@ pub struct Scene {
     pub authored_cover: bool,
 }
 
-/// What `list_scenes` answers: the repositories, or the scenes of one.
+/// A page of the currently published scene selection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(veoveo_hub_sdk::SingleOutput)]
 pub struct SceneListing {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub repositories: Vec<RepositorySummary>,
-    /// The repository `scenes` belong to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repository: Option<RepositoryId>,
-    /// The branch `scenes` were read from.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<BranchName>,
+    /// Discard previous pages and start a fresh enumeration without a cursor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart: bool,
+    /// Some declarations or exact sources were unavailable. Other results are usable.
+    pub incomplete: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenes: Vec<Scene>,
     /// How many scenes there are in all.
@@ -392,14 +384,15 @@ mod tests {
 
     #[test]
     fn scene_listing_checks_for_pictures_unless_opted_out() {
-        let ordinary: ListScenesRequest = serde_json::from_str(r#"{"all":true}"#).unwrap();
+        assert!(serde_json::from_str::<ListScenesRequest>(r#"{"all":true}"#).is_err());
+        let ordinary: ListScenesRequest = serde_json::from_str("{}").unwrap();
         let metadata: ListScenesRequest =
-            serde_json::from_str(r#"{"all":true,"metadata_only":true}"#).unwrap();
+            serde_json::from_str(r#"{"metadata_only":true}"#).unwrap();
         assert!(!ordinary.metadata_only);
         assert!(metadata.metadata_only);
         assert_eq!(
             serde_json::to_value(ordinary).unwrap(),
-            serde_json::json!({"all": true})
+            serde_json::json!({})
         );
     }
 

@@ -2,12 +2,12 @@
 
 This document is the design and operational contract for the `veoveo-mcp-usd` crate.
 
-The server shows USD stages that live in Lore repositories, to people and to agents. It lists the scenes a person can
+The server shows USD stages that live in Lore repositories, to people and to agents. It lists published scenes a person can
 read, reports what a stage holds, renders a stage to a PNG in Artifact on the GPU, and serves the WASM viewer the Hub opens
 a USD file with. It reads every scene as the person who asked, through the Hub, so Lore's rules decide each read.
 
-A scene is an ordinary folder at the top level of a repository, whose root stage is `{folder}/{folder}.usd`, `.usda`,
-`.usdc` or `.usdz`. There is no manifest. The files are ordinary Lore files, pushed with Lore.
+Published collections select ordinary Lore files. The USD provider interprets
+stages, folders and layers within a declared root.
 
 Stage readers use the Artifact client for authorized source reads through the shared MCP contracts.
 Keep the Git revision of the Hub SDK aligned across these contracts and
@@ -62,13 +62,13 @@ port         8806
 
 The server answers these questions for a caller:
 
-- Which repositories can I read, and which scenes does one hold?
+- Which stages and layers do the caller's active MCPs publish?
 - What does this stage hold: its layers, its time range, its cameras, its variants and payloads?
 - What does this stage look like at this time, from this camera, with these variants?
 
 | Surface | Name | Permission | Result |
 |---|---|---|---|
-| Tool | `list_scenes` | `usd.stages.read` | `SceneListing`: without a `repository`, the repositories the caller can read, or with `all`, every repository's scenes; with one, its scenes on `branch`, `main` by default, each with the path that opens it |
+| Tool | `list_scenes` | `usd.stages.read` | `SceneListing` lists stages or layers from the caller's admitted collection resources. A repository and exact revision narrow this set. |
 | Tool | `inspect_stage` | `usd.stages.read` | `StageReport` |
 | Task tool | `render_stage` | `usd.stages.render` | `Product<RenderedStage>`, whose `resultUri` is the PNG's `artifact://artifacts/{id}` |
 | Tool, for Apps and servers | `thumbnail` | `usd.stages.read` | `StageThumbnail`: a JPEG of a stage in base64, `small`, at most 480 pixels on a side, or `large`, at most 1280, or none when it cannot be drawn |
@@ -188,14 +188,40 @@ A new tip does not mean a new draw. The server records the addresses of the file
 complete stage read when drawn. It may return that picture for a new tip after the
 same caller's exact-revision probes verify all recorded addresses.
 
-A scene is found at any depth, from one read of the Hub's `/tree/` route per repository revision, held in memory: a folder with exactly one stage in it, or with a stage named for it beside other layers, known by the folder's name, and otherwise a stage on its own, known by its file's. `list_scenes` with `all` answers from what was last known of each repository the person holds a grant on, reads the ones not known yet, and looks at the others again after answering, at most once a minute. A page holds at most 120 scenes, finds names by `search`, and carries the small pictures already drawn, so a screen is one request.
+Each provider chooses its collections. It can scan its repositories, publish a
+directory or a single stage, or curate historical revisions. The USD contract
+defines `SceneCollection` as an SDK publication with extension `ai.veoveo/usd`.
+Its name identifies the resource within the provider. Each declaration binds
+one root to the publisher's serving revision or an explicit repository and
+immutable revision. A provider can publish several roots. Hub supplies the
+identity of the serving publisher independently of the content it selected.
 
-`ui://usd/scenes` groups scenes by repository. It requests `list_scenes` with
-`metadata_only` so scene names do not wait for draws or file probes. The first
-unfiltered page in a new App document also requests `ready_previews`. This
-optional count is capped at eight and applies only to a metadata listing of all
-granted repositories without a cursor, search, or Layers filter. The listing
-uses the same current repository grants it already read, and the same exact
+Both gallery modes, searches and saved gallery links use `list_scenes`.
+USD reads the caller's delegated MCP resources, validates each declaration
+and its Hub binding, and checks native access to each selected revision.
+Only published roots contribute. An empty catalog is empty. A malformed
+declaration, incomplete discovery or unavailable source flags partial results
+without disclosing hidden names. A saved path must still match the published
+selection. Neither a repository listing nor a default branch can add scenes.
+Exact inspection, rendering and viewer links remain separate file operations.
+
+For each authorized revision USD uses the exact tree to check contributor
+addresses. It scopes classification to the published files and directories
+before grouping stages and layers. A folder with one stage, or a stage named
+after the folder, takes its folder's name. Other stages take their file names.
+A page returns at most 120 scenes. Keep an undeclared readable stage alongside
+two published roots in regression checks. Withdraw a root and verify that the
+warm gallery and deep link lose it while independent sources remain usable.
+
+The SDK pages the MCP resource list. The domain tool's own continuation
+binds the ordered rows to the selected providers, their serving revisions,
+the chosen content revisions and the query. Each page rechecks the caller.
+A changed selection, search or layer classification returns `restart`
+without rows. The gallery starts a fresh listing. A cursor grants no access.
+
+`ui://usd/scenes` requests `metadata_only` so names need no drawing.
+The first unfiltered page requests up to eight `ready_previews`. The listing
+uses the caller's exact read of each selected revision and the same exact
 local tree and complete contributor manifest as a cache-only batch. A listed
 authored cover needs a proven local address and its kept JPEG. This first page
 spends at most 50 milliseconds checking kept files, with four concurrent reads

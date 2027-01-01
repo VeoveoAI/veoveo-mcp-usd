@@ -24,8 +24,6 @@ use crate::{
 };
 
 const STAGES: [&str; 4] = ["usd", "usda", "usdc", "usdz"];
-/// How often a repository's tip is asked for when its last scenes can be shown meanwhile.
-const LOOK_AGAIN: Duration = Duration::from_secs(60);
 const CATALOG_RETRY: Duration = Duration::from_secs(4);
 static CATALOG_SCANS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(4));
 
@@ -246,12 +244,32 @@ fn found(name: &str, stage: &TreeEntry, size: Option<u64>) -> Option<Found> {
     })
 }
 
-type Place = (RepositoryId, BranchName);
+// Scope the cache by the exact selection, including withdrawals within a revision.
+type Place = (RepositoryId, BranchName, Vec<String>);
+type Held = HashMap<Place, Arc<RepositoryScenes>>;
 
-/// A branch's scenes and when its tip was last asked for.
-type Held = HashMap<Place, (Arc<RepositoryScenes>, Instant)>;
+pub(crate) fn under(path: &str, root: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
 
-/// The latest scenes of each repository's branch.
+/// Keep only ancestor directories required for traversal, never neighboring stages.
+fn published(entries: Vec<TreeEntry>, roots: &[String]) -> Vec<TreeEntry> {
+    entries
+        .into_iter()
+        .filter(|entry| {
+            roots.iter().any(|root| under(&entry.path, root))
+                || (entry.kind == EntryKind::Directory
+                    && roots.iter().any(|root| {
+                        root.strip_prefix(&entry.path)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                    }))
+        })
+        .collect()
+}
+
 #[derive(Clone, Default)]
 pub struct Scenes {
     held: Arc<Mutex<Held>>,
@@ -292,47 +310,36 @@ impl Scenes {
         }
     }
 
-    /// The last scenes known, at whatever revision, and whether to ask for the tip again. A person
-    /// with a grant on the repository may see an earlier revision of it.
-    pub fn latest(
-        &self,
-        repository: &RepositoryId,
-        branch: &BranchName,
-    ) -> Option<(Arc<RepositoryScenes>, bool)> {
-        let held = self.held.lock().unwrap_or_else(|held| held.into_inner());
-        held.get(&(repository.clone(), branch.clone()))
-            .map(|(scenes, checked)| (scenes.clone(), checked.elapsed() > LOOK_AGAIN))
-    }
-
-    /// The scenes of the branch's tip, for the reader's person. Only a new tip reads the whole tree.
-    pub async fn at_tip(
+    /// Recheck the caller even for a warm immutable tree.
+    pub async fn collection(
         &self,
         reader: &Reader,
         repository: &RepositoryId,
         branch: &BranchName,
+        roots: Vec<String>,
     ) -> Result<Arc<RepositoryScenes>, HubError> {
-        let key = (repository.clone(), branch.clone());
+        let expected = branch
+            .as_str()
+            .strip_prefix('@')
+            .ok_or(HubError::Revision)?;
         let tip = reader.listing(repository, branch, &[]).await?.revision;
+        if tip.as_deref() != Some(expected) {
+            return Err(HubError::Revision);
+        }
+        let key = (repository.clone(), branch.clone(), roots);
         let current = || {
-            let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
-            if let Some((scenes, checked)) = held.get_mut(&key)
-                && scenes.revision == tip
-            {
-                *checked = Instant::now();
-                return Some(scenes.clone());
-            }
-            tip.as_ref()?;
-            let scenes = held.iter().find_map(|((owner, _), (scenes, _))| {
-                (owner == repository && scenes.revision == tip).then(|| scenes.clone())
-            })?;
-            held.insert(key.clone(), (scenes.clone(), Instant::now()));
-            Some(scenes)
+            self.held
+                .lock()
+                .unwrap_or_else(|held| held.into_inner())
+                .get(&key)
+                .cloned()
         };
         if let Some(scenes) = current() {
             return Ok(scenes);
         }
         let turn = {
             let mut turns = self.turns.lock().unwrap_or_else(|held| held.into_inner());
+            turns.retain(|_, turn| Arc::strong_count(turn) > 1);
             turns.entry(key.clone()).or_default().clone()
         };
         let _turn = turn.lock().await;
@@ -340,10 +347,19 @@ impl Scenes {
             return Ok(scenes);
         }
         let tree = reader.tree(repository, branch).await?;
+        if tree.revision.as_deref() != Some(expected) {
+            return Err(HubError::Revision);
+        }
         self.remember_local(repository, tree.revision.as_deref(), &tree.entries);
-        let scenes = Arc::new(RepositoryScenes::find(tree.entries, tree.revision));
+        let entries = published(tree.entries, &key.2);
+        let scenes = Arc::new(RepositoryScenes::find(entries, tree.revision));
         let mut held = self.held.lock().unwrap_or_else(|held| held.into_inner());
-        held.insert(key, (scenes.clone(), Instant::now()));
+        if held.len() >= 64
+            && let Some(evicted) = held.keys().next().cloned()
+        {
+            held.remove(&evicted);
+        }
+        held.insert(key, scenes.clone());
         Ok(scenes)
     }
 }
@@ -359,6 +375,33 @@ mod tests {
             size: Some(3),
             address: (kind == EntryKind::File).then(|| "ad".to_owned()),
         }
+    }
+
+    #[test]
+    fn classification_only_receives_published_subtrees_and_their_ancestors() {
+        use EntryKind::{Directory as D, File as F};
+        let rows = vec![
+            entry("hall", D),
+            entry("hall/root.usda", F),
+            entry("hallway", D),
+            entry("hallway/hidden.usda", F),
+            entry("floor", D),
+            entry("floor/chosen.usdz", F),
+            entry("floor/private.usda", F),
+        ];
+        let roots = ["hall".to_owned(), "floor/chosen.usdz".to_owned()];
+        let selected = published(rows.clone(), &roots);
+        assert_eq!(
+            selected
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["hall", "hall/root.usda", "floor", "floor/chosen.usdz"]
+        );
+        assert!(published(rows.clone(), &[]).is_empty());
+        let narrowed = published(rows, &roots[1..]);
+        assert_eq!(narrowed.len(), 2);
+        assert_eq!(narrowed[1].path, "floor/chosen.usdz");
     }
 
     #[test]

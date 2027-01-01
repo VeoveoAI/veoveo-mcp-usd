@@ -7959,7 +7959,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-ui"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-ui?rev=5000cec43cd168fafbb7f81dd08bd5526b3cd682#5000cec43cd168fafbb7f81dd08bd5526b3cd682"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-ui?rev=13b7e7cee49cdf240bc5975fef782cfe9225b6ae#13b7e7cee49cdf240bc5975fef782cfe9225b6ae"
 
 [[package]]
 name = "veoveo-jose"

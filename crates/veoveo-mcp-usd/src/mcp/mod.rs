@@ -6,8 +6,9 @@ mod tasks;
 
 use futures::StreamExt as _;
 use rmcp::{ErrorData as McpError, RoleServer, model::ClientCapabilities, service::RequestContext};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, LazyLock},
     time::Instant,
 };
@@ -26,11 +27,10 @@ use veoveo_mcp_artifact::{
 
 use crate::{
     contract::{
-        BranchName, DEFAULT_BRANCH, InspectStageRequest, ListScenesRequest,
-        PreviewThumbnailRequest, ReadyThumbnail, RenderStageRequest, RenderedStage,
-        RepositorySummary, Scene, SceneListing, StagePath, StageReport, StageThumbnail,
-        StageThumbnails, ThumbnailPackageRequest, ThumbnailRequest, ThumbnailSize,
-        ThumbnailsRequest, UsdPermission,
+        BranchName, InspectStageRequest, ListScenesRequest, PreviewThumbnailRequest,
+        ReadyThumbnail, RenderStageRequest, RenderedStage, RepositoryId, RepositorySummary, Scene,
+        SceneCollection, SceneListing, StagePath, StageReport, StageThumbnail, StageThumbnails,
+        ThumbnailPackageRequest, ThumbnailRequest, ThumbnailSize, ThumbnailsRequest, UsdPermission,
     },
     hub::{Hub, HubError, Reader},
     stage::{self, Scope, StageError},
@@ -77,7 +77,7 @@ pub struct UsdMcp {
     scenes: Scenes,
 }
 
-use crate::scenes::{CatalogPage, Found, RepositoryScenes, Scenes};
+use crate::scenes::{CatalogPage, Found, Scenes};
 
 /// How many scenes a page holds unless asked.
 const PAGE: u32 = 60;
@@ -94,7 +94,7 @@ const INITIAL_PREVIEWS: usize = 8;
 
 fn initial_preview_count(request: &ListScenesRequest) -> usize {
     if request.metadata_only
-        && request.all
+        && request.branch.is_none()
         && !request.include_layers
         && request.repository.is_none()
         && request.path.is_none()
@@ -110,7 +110,66 @@ fn initial_preview_count(request: &ListScenesRequest) -> usize {
     }
 }
 
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, serde::Serialize)]
+struct Publisher {
+    label: String,
+    deployment: String,
+    revision: String,
+}
+
+type Collections = BTreeMap<(RepositoryId, BranchName), BTreeMap<String, BTreeSet<Publisher>>>;
+
+fn published_collections(
+    resources: &[rmcp::model::Resource],
+    selected: Option<(&RepositoryId, &BranchName)>,
+) -> (Collections, bool) {
+    use veoveo_hub_sdk::publication::{Publication, source};
+    let mut groups = Collections::new();
+    let mut incomplete = false;
+    for descriptor in resources {
+        let (source, collection) = match source::<SceneCollection>(descriptor) {
+            Ok(None) => continue,
+            Ok(Some(pair)) => pair,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
+        };
+        let provider = Publisher {
+            label: format!("{} · {}", source.server, collection.path()),
+            deployment: source.deployment.to_string(),
+            revision: source.revision.clone(),
+        };
+        let Ok((repository, revision, root)) = collection.resolve(source) else {
+            incomplete = true;
+            continue;
+        };
+        let Ok(branch) = stage::frozen_branch(Some(&revision)) else {
+            incomplete = true;
+            continue;
+        };
+        if selected.is_some_and(|pair| pair != (&repository, &branch)) {
+            continue;
+        }
+        groups
+            .entry((repository, branch))
+            .or_default()
+            .entry(root)
+            .or_default()
+            .insert(provider);
+    }
+    (groups, incomplete)
+}
+
 type SceneRow<'a> = (usize, &'a Found, bool);
+
+// The cursor only detects drift. Every request independently rebuilds the caller's selection.
+fn position(cursor: Option<&str>, selection: &str, total: usize) -> Option<usize> {
+    let Some(cursor) = cursor else { return Some(0) };
+    let (scope, after) = cursor.split_once(':')?;
+    let offset = after.parse::<usize>().ok()?;
+    (scope == selection && offset > 0 && offset < total).then_some(offset)
+}
 
 fn browser_rows<'a>(
     projections: &'a [Option<CatalogPage>],
@@ -176,25 +235,23 @@ impl UsdMcp {
     ) -> Result<SceneListing, ToolError> {
         let started = Instant::now();
         let reader = self.reader(&context)?;
-        if request.path.is_some() && request.repository.is_none() {
-            return Err(ToolError::Rejected(
-                "a stage path needs a repository".into(),
-            ));
-        }
+        let selected = match (&request.repository, &request.branch) {
+            (None, None) if request.path.is_none() => None,
+            (Some(repository), Some(branch))
+                if stage::frozen_branch(branch.as_str().strip_prefix('@')).is_ok() =>
+            {
+                Some((repository, branch))
+            }
+            _ => {
+                return Err(ToolError::Rejected(
+                    "select a published repository and exact @revision together".into(),
+                ));
+            }
+        };
         let initial = initial_preview_count(&request);
         let browser_catalog =
             request.metadata_only || request.include_layers || request.path.is_some();
-        let branch = match request.branch {
-            Some(branch) => branch,
-            None => BranchName::parse(DEFAULT_BRANCH).expect("the default branch's name"),
-        };
         let limit = request.limit.unwrap_or(PAGE).clamp(1, MOST_ON_A_PAGE) as usize;
-        let offset = match (request.path.is_some(), request.cursor.as_deref()) {
-            (true, _) | (_, None) => 0,
-            (false, Some(cursor)) => cursor
-                .parse()
-                .map_err(|_| ToolError::Rejected("not a page of this listing".to_owned()))?,
-        };
         let wanted = request
             .search
             .as_deref()
@@ -206,67 +263,35 @@ impl UsdMcp {
                 .as_ref()
                 .is_none_or(|wanted| name.to_lowercase().contains(wanted))
         };
-        let (repository, gathered) = match request.repository {
-            Some(repository) => {
-                let scenes = self
-                    .scenes
-                    .at_tip(&reader, &repository, &branch)
-                    .await
-                    .map_err(|error| refused("listing the repository's scenes", error))?;
-                let owner = if request.path.is_some() {
-                    let name = reader
-                        .repositories()
-                        .await
-                        .map_err(|error| refused("listing your repositories", error))?
-                        .into_iter()
-                        .find(|item| item.id == repository)
-                        .map(|item| item.name)
-                        .unwrap_or_else(|| repository.to_string());
-                    Some(RepositorySummary {
-                        id: repository.clone(),
-                        name,
-                    })
-                } else {
-                    None
-                };
-                (Some(repository), vec![(owner, scenes)])
-            }
-            None => {
-                let mut repositories = reader
-                    .repositories()
-                    .await
-                    .map_err(|error| refused("listing your repositories", error))?;
-                repositories.sort_by_key(|repository| repository.name.to_lowercase());
-                if !request.all {
-                    return Ok(SceneListing {
-                        repositories: repositories
-                            .into_iter()
-                            .map(|repository| RepositorySummary {
-                                id: repository.id,
-                                name: repository.name,
-                            })
-                            .collect(),
-                        repository: None,
-                        branch: None,
-                        scenes: vec![],
-                        total: None,
-                        next: None,
-                        indexing: false,
-                    });
+        let listing = reader.client.delegated_resources().await.map_err(|_| {
+            ToolError::Rejected("scene publication discovery is unavailable".into())
+        })?;
+        let (collections, invalid) = published_collections(&listing.items, selected);
+        let mut incomplete = invalid || !listing.is_complete();
+        let mut gathered = Vec::new();
+        let mut reads = futures::stream::iter(collections)
+            .map(|((repository, branch), roots)| {
+                let reader = &reader;
+                async move {
+                    let paths = roots.keys().cloned().collect();
+                    let held = self
+                        .scenes
+                        .collection(reader, &repository, &branch, paths)
+                        .await?;
+                    Ok::<_, HubError>((repository, branch, roots, held))
                 }
-                (None, self.all_scenes(&reader, &branch, repositories).await)
+            })
+            .buffered(READS_AT_ONCE);
+        while let Some(result) = reads.next().await {
+            match result {
+                Ok(group) => gathered.push(group),
+                Err(_) => incomplete = true,
             }
-        };
+        }
         let projections = browser_catalog.then(|| {
             gathered
                 .iter()
-                .map(|(owner, held)| {
-                    let source = owner
-                        .as_ref()
-                        .map(|owner| &owner.id)
-                        .or(repository.as_ref());
-                    source.map(|source| held.catalog(&reader, source, false))
-                })
+                .map(|(repository, _, _, held)| Some(held.catalog(&reader, repository, false)))
                 .collect::<Vec<_>>()
         });
         let matching: Vec<_> = if let Some(projections) = &projections {
@@ -280,7 +305,7 @@ impl UsdMcp {
             gathered
                 .iter()
                 .enumerate()
-                .flat_map(|(index, (_, held))| {
+                .flat_map(|(index, (_, _, _, held))| {
                     held.scenes
                         .iter()
                         .filter(|scene| holds(&scene.name))
@@ -289,19 +314,50 @@ impl UsdMcp {
                 .collect()
         };
         let total = matching.len();
+        let mut digest = Sha256::new();
+        digest.update(
+            serde_json::to_vec(&(
+                &request.repository,
+                &request.branch,
+                &request.search,
+                &request.path,
+                request.include_layers,
+                request.metadata_only,
+                incomplete,
+            ))
+            .expect("serializable listing filters"),
+        );
+        for (repo, revision, roots, _) in &gathered {
+            digest.update(
+                serde_json::to_vec(&(repo, revision, roots)).expect("serializable collection"),
+            );
+        }
+        for (index, item, layer) in &matching {
+            digest.update(index.to_be_bytes());
+            digest.update([u8::from(*layer)]);
+            digest.update(item.path.as_bytes());
+            digest.update([0]);
+        }
+        let selection = format!("{:x}", digest.finalize());
+        let Some(offset) = position(request.cursor.as_deref(), &selection, total) else {
+            return Ok(SceneListing {
+                restart: true,
+                incomplete,
+                scenes: vec![],
+                total: None,
+                next: None,
+                indexing: false,
+            });
+        };
         let page: Vec<_> = matching.into_iter().skip(offset).take(limit).collect();
         let repos_indexing =
             if let Some(projections) = projections.as_ref().filter(|_| request.path.is_none()) {
                 page_indexing(&page, |index| {
-                    let (owner, held) = &gathered[index];
-                    let source = owner
-                        .as_ref()
-                        .map(|owner| &owner.id)
-                        .or(repository.as_ref());
-                    let Some((source, snapshot)) = source.zip(projections[index].as_ref()) else {
+                    let (repository, _, _, held) = &gathered[index];
+                    let Some(snapshot) = projections[index].as_ref() else {
                         return false;
                     };
-                    let now = held.catalog(&reader, source, true);
+                    let now = held.catalog(&reader, repository, true);
                     now.indexing || !Arc::ptr_eq(&snapshot.items, &now.items)
                 })
             } else {
@@ -311,39 +367,30 @@ impl UsdMcp {
         let mut left = MOST_PAGE_BYTES;
         let mut scenes = Vec::with_capacity(page.len());
         for (index, scene, layer) in page {
-            let (owner, held) = &gathered[index];
+            let (repository, branch, roots, held) = &gathered[index];
             let Ok(path) = StagePath::parse(scene.path.as_str()) else {
                 continue;
             };
-            let source_repository = owner
-                .as_ref()
-                .map(|owner| &owner.id)
-                .or(repository.as_ref());
-            if request.path.is_some()
-                && let Some(repository) = source_repository
-            {
-                let frozen =
-                    stage::frozen_branch(held.revision.as_deref()).map_err(stage_refused)?;
+            if request.path.is_some() {
                 reader
-                    .probe(repository, &frozen, path.as_str())
+                    .probe(repository, branch, path.as_str())
                     .await
                     .map_err(|error| refused("reading the stage", error))?;
             }
-            let picture = match (request.metadata_only, source_repository) {
-                (false, Some(repository)) => {
-                    self.thumbnails
-                        .ready(
-                            &reader,
-                            &ThumbnailRequest {
-                                repository: repository.clone(),
-                                branch: branch.clone(),
-                                path: path.clone(),
-                                size: ThumbnailSize::Small,
-                            },
-                        )
-                        .await
-                }
-                _ => None,
+            let picture = if request.metadata_only {
+                None
+            } else {
+                self.thumbnails
+                    .ready(
+                        &reader,
+                        &ThumbnailRequest {
+                            repository: repository.clone(),
+                            branch: branch.clone(),
+                            path: path.clone(),
+                            size: ThumbnailSize::Small,
+                        },
+                    )
+                    .await
             }
             .filter(|picture| {
                 let bytes = picture.data.as_ref().map_or(0, String::len);
@@ -352,17 +399,21 @@ impl UsdMcp {
                     .is_some()
             });
             let authored_cover = browser_catalog && held.has_authored_cover(&path);
+            let publishers = roots
+                .iter()
+                .filter(|(root, _)| crate::scenes::under(path.as_str(), root))
+                .flat_map(|(_, publishers)| publishers.iter().map(|p| p.label.clone()))
+                .collect::<BTreeSet<_>>();
             scenes.push(Scene {
                 name: scene.name.clone(),
                 path,
                 size: scene.size,
-                repository: owner.clone(),
+                repository: Some(RepositorySummary {
+                    id: repository.clone(),
+                    name: publishers.into_iter().collect::<Vec<_>>().join(", "),
+                }),
                 picture,
-                revision: if browser_catalog {
-                    held.revision.clone()
-                } else {
-                    None
-                },
+                revision: held.revision.clone(),
                 layer,
                 indexing: repos_indexing.get(&index).copied().unwrap_or_default(),
                 authored_cover,
@@ -388,66 +439,13 @@ impl UsdMcp {
             "usd scene listing"
         );
         Ok(SceneListing {
-            repositories: vec![],
-            repository,
-            branch: Some(branch),
+            restart: false,
+            incomplete,
             scenes,
             total: Some(total as u64),
-            next: (end < total).then(|| end.to_string()),
+            next: (end < total).then(|| format!("{selection}:{end}")),
             indexing,
         })
-    }
-
-    /// Show the known scenes of granted repositories and read the unknown ones first.
-    /// Known stale tips are refreshed in the background.
-    async fn all_scenes(
-        &self,
-        reader: &Reader,
-        branch: &BranchName,
-        repositories: Vec<crate::hub::Repository>,
-    ) -> Vec<(Option<RepositorySummary>, Arc<RepositoryScenes>)> {
-        let mut again = Vec::new();
-        let found: Vec<_> = futures::stream::iter(repositories)
-            .map(|repository| {
-                let known = self.scenes.latest(&repository.id, branch);
-                if let Some((_, true)) = &known {
-                    again.push(repository.id.clone());
-                }
-                async move {
-                    let scenes = match known {
-                        Some((scenes, _)) => Some(scenes),
-                        // A repository that cannot be read holds nothing to show here.
-                        None => self
-                            .scenes
-                            .at_tip(reader, &repository.id, branch)
-                            .await
-                            .ok(),
-                    };
-                    let owner = RepositorySummary {
-                        id: repository.id,
-                        name: repository.name,
-                    };
-                    scenes.map(|scenes| (Some(owner), scenes))
-                }
-            })
-            .buffered(READS_AT_ONCE)
-            .collect()
-            .await;
-        if !again.is_empty() {
-            let (scenes, reader, branch) = (self.scenes.clone(), reader.clone(), branch.clone());
-            tokio::spawn(async move {
-                futures::stream::iter(again)
-                    .for_each_concurrent(READS_AT_ONCE, |repository| {
-                        let (scenes, reader, branch) =
-                            (scenes.clone(), reader.clone(), branch.clone());
-                        async move {
-                            let _ = scenes.at_tip(&reader, &repository, &branch).await;
-                        }
-                    })
-                    .await;
-            });
-        }
-        found.into_iter().flatten().collect()
     }
 
     async fn inspect_stage(
@@ -572,10 +570,11 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
         .uses(ArtifactPermission::ArtifactsRead.name())
         .uses(ArtifactPermission::ArtifactsWrite.name())
         .calls_hub()
+        .publication(SceneCollection::new("examples", "assets").expect("USD example collection"))
         .public_route(VIEWER_ROUTE, 1, VIEWER_REQUESTS_PER_MINUTE)
         .viewer(&VIEWER_EXTENSIONS, VIEWER_ROUTE)
         .tool::<ListScenesRequest, _, _>(
-            "List the Lore repositories you can read or their USD scenes. `all` lists scenes across repositories. `metadata_only` skips picture checks unless `ready_previews` requests a few already cached first-page pictures. `include_layers` also shows supporting layers. Use a repository and exact `path` to resolve one stage outside pagination.",
+            "List USD scenes from active MCP collections. Results name the exact revision for each stage. Pass repository and branch @revision together to narrow published choices. metadata_only skips picture checks. include_layers includes supporting layers. An incomplete listing can omit sources. On restart discard earlier pages and list again without a cursor.",
             policy(UsdPermission::StagesRead),
             |domain, request, context| async move { domain.list_scenes(request, context).await },
         )
@@ -635,9 +634,59 @@ impl DomainServer for UsdMcp {
 mod tests {
     use super::{browser_rows, initial_preview_count, page_indexing};
     use crate::{
-        contract::ListScenesRequest,
+        contract::{BranchName, ListScenesRequest},
         scenes::{CatalogEntry, CatalogPage, Found},
     };
+
+    #[test]
+    fn published_roots_follow_the_admitted_provider_and_allow_a_historical_selection() {
+        let declaration = |name: &str, root: &str| {
+            serde_json::from_value::<rmcp::model::Resource>(serde_json::json!({
+                "uri": format!("gallery://scene-collections/{name}"), "name": name,
+                "_meta": {
+                    "ai.veoveo/usd":{"revision":1,"name":name,"root":root},
+                    "ai.veoveo/source":{
+                        "repository":"ab".repeat(16),"server":"gallery","branch":"experiment",
+                        "deployment":"019a5b30-0000-7000-8000-000000000002","revision":"b".repeat(64)
+                    }
+                }
+            })).unwrap()
+        };
+        let current = declaration("current", "floor");
+        let mut earlier = declaration("earlier", "hall");
+        earlier
+            .meta
+            .as_mut()
+            .unwrap()
+            .0
+            .get_mut("ai.veoveo/usd")
+            .unwrap()["pin"] =
+            serde_json::json!({"repository":"cd".repeat(16),"revision":"a".repeat(64)});
+        let mut unbound = declaration("unbound", "hidden");
+        unbound.meta.as_mut().unwrap().0.remove("ai.veoveo/source");
+        let (groups, incomplete) =
+            super::published_collections(&[current.clone(), earlier, unbound], None);
+        assert!(incomplete);
+        assert_eq!(groups.len(), 2);
+        let historical = groups
+            .keys()
+            .find(|(repo, _)| repo.as_str() == "cd".repeat(16))
+            .unwrap();
+        assert_eq!(historical.1.as_str(), format!("@{}", "a".repeat(64)));
+        let (withdrawn, incomplete) =
+            super::published_collections(&[current], Some((&historical.0, &historical.1)));
+        assert!(!incomplete);
+        assert!(withdrawn.is_empty());
+    }
+
+    #[test]
+    fn a_cursor_needs_the_same_selection_and_a_real_continuation() {
+        assert_eq!(super::position(None, "a", 0), Some(0));
+        assert_eq!(super::position(Some("a:2"), "a", 3), Some(2));
+        for invalid in ["b:1", "1", "a:0", "a:3", "a:4"] {
+            assert_eq!(super::position(Some(invalid), "a", 3), None);
+        }
+    }
 
     #[test]
     fn the_setup_and_documents_admit() {
@@ -707,7 +756,6 @@ mod tests {
     #[test]
     fn only_an_explicit_unfiltered_first_metadata_page_gets_pictures() {
         let initial = ListScenesRequest {
-            all: true,
             metadata_only: true,
             ..Default::default()
         };
@@ -735,7 +783,7 @@ mod tests {
                 ..requested.clone()
             },
             ListScenesRequest {
-                all: false,
+                branch: Some(BranchName::parse(format!("@{}", "a".repeat(64))).unwrap()),
                 ..requested
             },
         ] {
