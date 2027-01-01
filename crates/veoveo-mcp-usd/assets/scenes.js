@@ -51,17 +51,17 @@ veoveoGallery((ui) => {
       const asked = { metadata_only: true };
       if (mode === "layers") asked.include_layers = true;
       if (search) asked.search = search;
-      if (cursor) asked.cursor = cursor;
-      if (initialList && !asked.include_layers && !search && !cursor) asked.ready_previews = 8;
+      if (cursor != null) asked.cursor = cursor;
+      if (initialList && !asked.include_layers && !search && cursor == null) asked.ready_previews = 8;
       initialList = false;
-      const { scenes = [], next, indexing, restart, incomplete } = await ui.tool("list_scenes", asked);
+      const { scenes = [], nextCursor, indexing, restart, incomplete } = await ui.tool("list_scenes", asked);
       if (restart) return { restart: true };
       const items = scenes.map(itemOf);
       return {
         items,
         pictures: scenes.flatMap((scene, index) => scene.picture
           ? [{ ...scene.picture, key: items[index].key }] : []),
-        next,
+        nextCursor,
         notice: incomplete ? "Some collections are unavailable. Showing the scenes that could be verified." : "",
         recheckAfter: indexing ? 2500 : incomplete ? 10000 : null,
         empty: search ? "No scenes match this search." : "No published scenes are available.",

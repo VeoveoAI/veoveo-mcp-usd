@@ -26,7 +26,7 @@ pub struct ListScenesRequest {
     /// Find scenes whose name or path contains this text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
-    /// The `next` of the page before.
+    /// Pass the previous page’s `nextCursor` unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     /// How many scenes, at most 120.
@@ -102,7 +102,7 @@ pub struct SceneListing {
     pub total: Option<u64>,
     /// Asks for the next page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
+    pub next_cursor: Option<String>,
     /// A background scan is checking scene and layer identities for the browser.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub indexing: bool,

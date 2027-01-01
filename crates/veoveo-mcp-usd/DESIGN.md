@@ -213,6 +213,16 @@ A page returns at most 120 scenes. Keep an undeclared readable stage alongside
 two published roots in regression checks. Withdraw a root and verify that the
 warm gallery and deep link lose it while independent sources remain usable.
 
+Scene listing follows the SDK domain collection paging contract. Pass
+`nextCursor` unchanged as `cursor`, including after an empty page. The
+bounded materialized order has one ordinal per scene in the exact
+selection. Core's Pager binds those ordinals to the caller, deployment,
+selection and effective limit. The default is 60, clamped to 1 through
+120. Tokens are bounded to 4096 bytes. Invalid continuations require a
+fresh enumeration. Totals are exact for that observed set, which may
+have incomplete coverage. Check the public JSON, changed scope and
+limit, and a final page at an exact boundary.
+
 The SDK pages the MCP resource list. The domain tool's own continuation
 binds the ordered rows to the selected providers, their serving revisions,
 the chosen content revisions and the query. Each page rechecks the caller.

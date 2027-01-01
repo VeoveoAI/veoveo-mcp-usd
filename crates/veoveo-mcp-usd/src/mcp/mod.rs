@@ -164,12 +164,48 @@ fn published_collections(
 
 type SceneRow<'a> = (usize, &'a Found, bool);
 
-// The cursor only detects drift. Every request independently rebuilds the caller's selection.
-fn position(cursor: Option<&str>, selection: &str, total: usize) -> Option<usize> {
-    let Some(cursor) = cursor else { return Some(0) };
-    let (scope, after) = cursor.split_once(':')?;
-    let offset = after.parse::<usize>().ok()?;
-    (scope == selection && offset > 0 && offset < total).then_some(offset)
+// The ordered projection is materialized before picture reads. Page its
+// positions against the exact publication and row digest, then load media
+// only for the selected positions.
+struct ScenePositions;
+impl veoveo_types::Collection for ScenePositions {
+    type Item = usize;
+    type Key = usize;
+    type Filters = ();
+    type Limit = veoveo_types::PageSize<MOST_ON_A_PAGE>;
+    type Policy = veoveo_types::RevisionBound;
+    const NAME: &'static str = "usd.scenes";
+    fn key(index: &usize) -> usize {
+        *index
+    }
+}
+
+fn scene_page(
+    caller: &str,
+    revision: veoveo_types::Sha256Digest,
+    limit: u32,
+    cursor: Option<&str>,
+    total: usize,
+) -> Option<veoveo_types::Page<ScenePositions>> {
+    use veoveo_types::{CursorToken, PageSize, Pager, RevisionBound};
+    let token = cursor
+        .map(|value| CursorToken::parse(Default::default(), value))
+        .transpose()
+        .ok()?;
+    let pager = Pager::<ScenePositions>::new(
+        caller,
+        (),
+        PageSize::new(limit).ok()?,
+        RevisionBound::new(revision),
+        token.as_ref(),
+    )
+    .ok()?;
+    let start = match pager.after() {
+        Some(index) => index.checked_add(1).filter(|start| *start < total)?,
+        None => 0,
+    };
+    let rows = (start..total).take(pager.fetch_limit() as usize).collect();
+    pager.finish(rows).ok()
 }
 
 fn scene_rows<'a>(
@@ -257,7 +293,15 @@ impl UsdMcp {
             }
         };
         let initial = initial_preview_count(&request);
-        let limit = request.limit.unwrap_or(PAGE).clamp(1, MOST_ON_A_PAGE) as usize;
+        let limit = request.limit.unwrap_or(PAGE).clamp(1, MOST_ON_A_PAGE);
+        let identity = veoveo_hub_sdk::hosting::hub_identity(&context)?;
+        let caller = serde_json::to_string(&(
+            &identity.authority.tenant,
+            &identity.actor.id,
+            &identity.profile,
+            &identity.deployment,
+        ))
+        .expect("serializable caller");
         let listing = reader.client.delegated_resources().await.map_err(|_| {
             ToolError::Rejected("scene publication discovery is unavailable".into())
         })?;
@@ -316,18 +360,24 @@ impl UsdMcp {
             digest.update(item.path.as_bytes());
             digest.update([0]);
         }
-        let selection = format!("{:x}", digest.finalize());
-        let Some(offset) = position(request.cursor.as_deref(), &selection, total) else {
+        let selection = veoveo_types::Sha256Digest::from_bytes(digest.finalize().into());
+        let Some(positions) =
+            scene_page(&caller, selection, limit, request.cursor.as_deref(), total)
+        else {
             return Ok(SceneListing {
                 restart: true,
                 incomplete,
                 scenes: vec![],
                 total: None,
-                next: None,
+                next_cursor: None,
                 indexing: false,
             });
         };
-        let page: Vec<_> = matching.into_iter().skip(offset).take(limit).collect();
+        let page: Vec<_> = positions
+            .items()
+            .iter()
+            .map(|index| matching[*index])
+            .collect();
         let repos_indexing = if request.path.is_none() {
             page_indexing(&page, |index| {
                 let (repository, _, _, held) = &gathered[index];
@@ -406,7 +456,6 @@ impl UsdMcp {
             .thumbnails
             .initial_pictures(&self.scenes, &mut scenes, initial)
             .await;
-        let end = offset.saturating_add(limit);
         tracing::info!(
             metadata_only = request.metadata_only,
             repositories = gathered.len(),
@@ -428,7 +477,9 @@ impl UsdMcp {
             incomplete,
             scenes,
             total: Some(total as u64),
-            next: (end < total).then(|| format!("{selection}:{end}")),
+            next_cursor: positions
+                .next_cursor()
+                .map(|token| token.as_str().to_owned()),
             indexing,
         })
     }
@@ -559,7 +610,7 @@ static ROUTES: LazyLock<Routes<UsdMcp>> = LazyLock::new(|| {
         .public_route(VIEWER_ROUTE, 1, VIEWER_REQUESTS_PER_MINUTE)
         .viewer(&VIEWER_EXTENSIONS, VIEWER_ROUTE)
         .tool::<ListScenesRequest, _, _>(
-            "List USD scenes from active MCP collections. Results name the exact revision for each stage. Pass repository and branch @revision together to narrow published choices. metadata_only skips picture checks. include_layers includes supporting layers. An incomplete listing can omit sources. On restart discard earlier pages and list again without a cursor.",
+            "List USD scenes from active MCP collections. Results name the exact revision for each stage. Pass repository and branch @revision together to narrow published choices. metadata_only skips picture checks. include_layers includes supporting layers. An incomplete listing can omit sources. Pass nextCursor unchanged as cursor with the same filters and limit. On restart discard earlier pages and list again without a cursor.",
             policy(UsdPermission::StagesRead),
             |domain, request, context| async move { domain.list_scenes(request, context).await },
         )
@@ -666,11 +717,37 @@ mod tests {
 
     #[test]
     fn a_cursor_needs_the_same_selection_and_a_real_continuation() {
-        assert_eq!(super::position(None, "a", 0), Some(0));
-        assert_eq!(super::position(Some("a:2"), "a", 3), Some(2));
-        for invalid in ["b:1", "1", "a:0", "a:3", "a:4"] {
-            assert_eq!(super::position(Some(invalid), "a", 3), None);
-        }
+        let page = |reader, byte, limit, cursor| {
+            super::scene_page(
+                reader,
+                veoveo_types::Sha256Digest::from_bytes([byte; 32]),
+                limit,
+                cursor,
+                4,
+            )
+        };
+        let first = page("one", 1, 2, None).unwrap();
+        assert_eq!(first.items(), &[0, 1]);
+        let cursor = Some(first.next_cursor().unwrap().as_str());
+        let last = page("one", 1, 2, cursor).unwrap();
+        assert_eq!(last.items(), &[2, 3]);
+        assert!(last.next_cursor().is_none());
+        assert!(page("two", 1, 2, cursor).is_none());
+        assert!(page("one", 2, 2, cursor).is_none());
+        assert!(page("one", 1, 1, cursor).is_none());
+        assert!(page("one", 1, 2, Some("1")).is_none());
+        assert!(page("one", 1, 2, Some(&"a".repeat(4097))).is_none());
+        let wire = serde_json::to_value(super::SceneListing {
+            next_cursor: cursor.map(str::to_owned),
+            restart: false,
+            incomplete: false,
+            scenes: vec![],
+            total: Some(4),
+            indexing: false,
+        })
+        .unwrap();
+        assert_eq!(wire["nextCursor"].as_str(), cursor);
+        assert!(wire.get("next").is_none());
     }
 
     #[test]

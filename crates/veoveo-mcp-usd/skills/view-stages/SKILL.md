@@ -5,7 +5,7 @@ description: Find USD scenes published by active MCP providers, report what a st
 
 # View stages
 
-1. Call `usd__list_scenes` with no arguments for published scenes. Pass `next` unchanged as `cursor` with the
+1. Call `usd__list_scenes` with no arguments for published scenes. Pass `nextCursor` unchanged as `cursor` with the
    same filters until it is absent. When `restart` is true discard earlier pages and start over. When `incomplete`
    is true a missing scene may be temporarily unavailable. Include supporting layers with `include_layers`.
    Use each scene's `repository.id`, `path` and its exact `revision` prefixed with `@` as `branch`. A provider can
