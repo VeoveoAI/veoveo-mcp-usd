@@ -248,14 +248,14 @@ An authored PNG already within a requested size retains its original
 dimensions when encoded as JPEG.
 A stage without a readable authored picture uses the renderer.
 
-The browser's catalog identifies composed roots and standalone stages. It
+One scene catalog identifies composed roots and standalone stages for the App and agents. It
 reads the repository's authored SimReady root declarations and walks local
 sublayers, references and payloads, including authored entries in unselected
 variants. It reads composition metadata from stage layers at the repository's
 exact revision. The scan is bounded by time, file count and size. A layer with
 unproven ownership remains available as a scene. Declared roots and folders
 with clear root stages can stand on their own even when other scenes use them.
-Metadata listing snapshots the available classifications, then filters and pages
+Every listing snapshots the available classifications, then filters and pages
 them. Only repositories contributing rows to that page can start a composition
 scan or ask the browser to reconcile. An exact path uses the current snapshot
 without starting a scan. The listing does not wait for a scan. There is at most
@@ -270,12 +270,17 @@ queued reads. A transient read failure does not establish layer ownership.
 layers identified and eligible for their own previews. The card names its
 source directory alongside its size. An authored cover's cold or unreadable
 bytes do not hide a validated rendered thumbnail already in the cache.
-The ordinary tool listing keeps the
-existing folder and stage selection rules unless the caller opts into the
-browser's catalog.
+Picture options affect only preview delivery. Ordinary listings use the same
+bounded ready batch as the App. Missing pictures leave the row in place.
+Given the same selection and classification, check that both modes return
+identical ordered paths, search results and layer flags. A supporting layer
+must disappear from both default views and remain in both layer views.
+Measure delegated resource discovery and exact source reads separately.
+A cold read uses the authorized exact tree itself. Reuse of a cached tree
+requires a fresh caller read at that revision.
 
-An exact `path` with `repository` resolves a stage at any revision outside
-pagination. Browser results carry the listed revision. The preview address
+An exact `path` with `repository` and `branch` resolves a published stage
+at the selected revision outside pagination. Browser results carry the listed revision. The preview address
 accepts an exact revision, repository ID and path so the same source opens
 after a reload or from a shared link. The viewer opens that source, and
 Related files opens the Repo Files gallery at the same repository revision

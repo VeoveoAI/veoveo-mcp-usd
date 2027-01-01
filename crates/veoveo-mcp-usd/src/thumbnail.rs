@@ -257,25 +257,6 @@ impl Thumbnails {
         self.directory.join(format!("{key}.draw-failed"))
     }
 
-    /// The small kept picture after fresh caller authorization of its contributing files, drawing nothing.
-    pub async fn ready(
-        &self,
-        reader: &Reader,
-        request: &ThumbnailRequest,
-    ) -> Option<StageThumbnail> {
-        let probe = self
-            .probe(
-                reader,
-                &request.repository,
-                &request.branch,
-                request.path.as_str(),
-            )
-            .await
-            .ok()?;
-        let branch = frozen_source(&probe).ok()?;
-        self.picture(reader, request, &probe, &branch).await
-    }
-
     pub async fn ready_batch(
         &self,
         reader: &Reader,

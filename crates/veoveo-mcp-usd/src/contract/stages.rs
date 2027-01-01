@@ -23,7 +23,7 @@ pub struct ListScenesRequest {
     /// The exact @revision returned for the selected scene. A branch tip is invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<BranchName>,
-    /// Find scenes whose name holds this.
+    /// Find scenes whose name or path contains this text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
     /// The `next` of the page before.
@@ -32,13 +32,13 @@ pub struct ListScenesRequest {
     /// How many scenes, at most 120.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// Return the browser's scene catalog without checking for kept pictures.
+    /// Skip picture checks without changing which scenes are listed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub metadata_only: bool,
     /// First-page small cache hits, at most eight, for an unfiltered metadata listing of published scenes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_previews: Option<u32>,
-    /// Include supporting USD layers in the browser catalog.
+    /// Include supporting USD layers in the listing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_layers: bool,
     /// Resolve a specific stage in `repository`, including supporting layers.

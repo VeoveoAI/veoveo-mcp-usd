@@ -322,10 +322,13 @@ impl Scenes {
             .as_str()
             .strip_prefix('@')
             .ok_or(HubError::Revision)?;
-        let tip = reader.listing(repository, branch, &[]).await?.revision;
-        if tip.as_deref() != Some(expected) {
-            return Err(HubError::Revision);
-        }
+        let authorized = |scenes| async move {
+            let tip = reader.listing(repository, branch, &[]).await?.revision;
+            if tip.as_deref() != Some(expected) {
+                return Err(HubError::Revision);
+            }
+            Ok(scenes)
+        };
         let key = (repository.clone(), branch.clone(), roots);
         let current = || {
             self.held
@@ -335,7 +338,7 @@ impl Scenes {
                 .cloned()
         };
         if let Some(scenes) = current() {
-            return Ok(scenes);
+            return authorized(scenes).await;
         }
         let turn = {
             let mut turns = self.turns.lock().unwrap_or_else(|held| held.into_inner());
@@ -344,7 +347,8 @@ impl Scenes {
         };
         let _turn = turn.lock().await;
         if let Some(scenes) = current() {
-            return Ok(scenes);
+            drop(_turn);
+            return authorized(scenes).await;
         }
         let tree = reader.tree(repository, branch).await?;
         if tree.revision.as_deref() != Some(expected) {

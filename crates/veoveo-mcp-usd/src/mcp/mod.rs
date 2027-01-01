@@ -30,7 +30,8 @@ use crate::{
         BranchName, InspectStageRequest, ListScenesRequest, PreviewThumbnailRequest,
         ReadyThumbnail, RenderStageRequest, RenderedStage, RepositoryId, RepositorySummary, Scene,
         SceneCollection, SceneListing, StagePath, StageReport, StageThumbnail, StageThumbnails,
-        ThumbnailPackageRequest, ThumbnailRequest, ThumbnailSize, ThumbnailsRequest, UsdPermission,
+        ThumbnailPackageRequest, ThumbnailRequest, ThumbnailSize, ThumbnailStage, ThumbnailStatus,
+        ThumbnailsRequest, UsdPermission,
     },
     hub::{Hub, HubError, Reader},
     stage::{self, Scope, StageError},
@@ -171,28 +172,35 @@ fn position(cursor: Option<&str>, selection: &str, total: usize) -> Option<usize
     (scope == selection && offset > 0 && offset < total).then_some(offset)
 }
 
-fn browser_rows<'a>(
-    projections: &'a [Option<CatalogPage>],
-    exact: Option<&StagePath>,
-    include_layers: bool,
-    holds: impl Fn(&str) -> bool,
+fn scene_rows<'a>(
+    projections: &'a [CatalogPage],
+    request: &ListScenesRequest,
 ) -> Vec<SceneRow<'a>> {
+    let wanted = request
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|search| !search.is_empty())
+        .map(str::to_lowercase);
+    let holds = |name: &str| {
+        wanted
+            .as_ref()
+            .is_none_or(|wanted| name.to_lowercase().contains(wanted))
+    };
     projections
         .iter()
         .enumerate()
         .flat_map(|(index, page)| {
             let holds = &holds;
-            page.iter().flat_map(move |page| {
-                page.items.iter().filter_map(move |entry| {
-                    let matches = exact.map_or_else(
-                        || {
-                            (include_layers || !entry.layer)
-                                && (holds(&entry.found.name) || holds(&entry.found.path))
-                        },
-                        |path| entry.found.path == path.as_str(),
-                    );
-                    matches.then_some((index, &entry.found, entry.layer))
-                })
+            page.items.iter().filter_map(move |entry| {
+                let matches = request.path.as_ref().map_or_else(
+                    || {
+                        (request.include_layers || !entry.layer)
+                            && (holds(&entry.found.name) || holds(&entry.found.path))
+                    },
+                    |path| entry.found.path == path.as_str(),
+                );
+                matches.then_some((index, &entry.found, entry.layer))
             })
         })
         .collect()
@@ -249,23 +257,12 @@ impl UsdMcp {
             }
         };
         let initial = initial_preview_count(&request);
-        let browser_catalog =
-            request.metadata_only || request.include_layers || request.path.is_some();
         let limit = request.limit.unwrap_or(PAGE).clamp(1, MOST_ON_A_PAGE) as usize;
-        let wanted = request
-            .search
-            .as_deref()
-            .map(str::trim)
-            .filter(|search| !search.is_empty())
-            .map(str::to_lowercase);
-        let holds = |name: &str| {
-            wanted
-                .as_ref()
-                .is_none_or(|wanted| name.to_lowercase().contains(wanted))
-        };
         let listing = reader.client.delegated_resources().await.map_err(|_| {
             ToolError::Rejected("scene publication discovery is unavailable".into())
         })?;
+        let discovery_ms = started.elapsed().as_millis() as u64;
+        let selecting = Instant::now();
         let (collections, invalid) = published_collections(&listing.items, selected);
         let mut incomplete = invalid || !listing.is_complete();
         let mut gathered = Vec::new();
@@ -288,31 +285,12 @@ impl UsdMcp {
                 Err(_) => incomplete = true,
             }
         }
-        let projections = browser_catalog.then(|| {
-            gathered
-                .iter()
-                .map(|(repository, _, _, held)| Some(held.catalog(&reader, repository, false)))
-                .collect::<Vec<_>>()
-        });
-        let matching: Vec<_> = if let Some(projections) = &projections {
-            browser_rows(
-                projections,
-                request.path.as_ref(),
-                request.include_layers,
-                holds,
-            )
-        } else {
-            gathered
-                .iter()
-                .enumerate()
-                .flat_map(|(index, (_, _, _, held))| {
-                    held.scenes
-                        .iter()
-                        .filter(|scene| holds(&scene.name))
-                        .map(move |scene| (index, scene, false))
-                })
-                .collect()
-        };
+        let selection_ms = selecting.elapsed().as_millis() as u64;
+        let projections: Vec<_> = gathered
+            .iter()
+            .map(|(repository, _, _, held)| held.catalog(&reader, repository, false))
+            .collect();
+        let matching = scene_rows(&projections, &request);
         let total = matching.len();
         let mut digest = Sha256::new();
         digest.update(
@@ -350,21 +328,17 @@ impl UsdMcp {
             });
         };
         let page: Vec<_> = matching.into_iter().skip(offset).take(limit).collect();
-        let repos_indexing =
-            if let Some(projections) = projections.as_ref().filter(|_| request.path.is_none()) {
-                page_indexing(&page, |index| {
-                    let (repository, _, _, held) = &gathered[index];
-                    let Some(snapshot) = projections[index].as_ref() else {
-                        return false;
-                    };
-                    let now = held.catalog(&reader, repository, true);
-                    now.indexing || !Arc::ptr_eq(&snapshot.items, &now.items)
-                })
-            } else {
-                HashMap::new()
-            };
+        let repos_indexing = if request.path.is_none() {
+            page_indexing(&page, |index| {
+                let (repository, _, _, held) = &gathered[index];
+                let now = held.catalog(&reader, repository, true);
+                now.indexing || !Arc::ptr_eq(&projections[index].items, &now.items)
+            })
+        } else {
+            HashMap::new()
+        };
         let indexing = repos_indexing.values().any(|&indexing| indexing);
-        let mut left = MOST_PAGE_BYTES;
+        let mut previews = Vec::new();
         let mut scenes = Vec::with_capacity(page.len());
         for (index, scene, layer) in page {
             let (repository, branch, roots, held) = &gathered[index];
@@ -377,28 +351,15 @@ impl UsdMcp {
                     .await
                     .map_err(|error| refused("reading the stage", error))?;
             }
-            let picture = if request.metadata_only {
-                None
-            } else {
-                self.thumbnails
-                    .ready(
-                        &reader,
-                        &ThumbnailRequest {
-                            repository: repository.clone(),
-                            branch: branch.clone(),
-                            path: path.clone(),
-                            size: ThumbnailSize::Small,
-                        },
-                    )
-                    .await
+            let authored_cover = held.has_authored_cover(&path);
+            if !request.metadata_only {
+                previews.push(ThumbnailStage {
+                    repository: repository.clone(),
+                    branch: branch.clone(),
+                    path: path.clone(),
+                    authored_cover,
+                });
             }
-            .filter(|picture| {
-                let bytes = picture.data.as_ref().map_or(0, String::len);
-                left.checked_sub(bytes)
-                    .inspect(|rest| left = *rest)
-                    .is_some()
-            });
-            let authored_cover = browser_catalog && held.has_authored_cover(&path);
             let publishers = roots
                 .iter()
                 .filter(|(root, _)| crate::scenes::under(path.as_str(), root))
@@ -412,12 +373,34 @@ impl UsdMcp {
                     id: repository.clone(),
                     name: publishers.into_iter().collect::<Vec<_>>().join(", "),
                 }),
-                picture,
+                picture: None,
                 revision: held.revision.clone(),
                 layer,
                 indexing: repos_indexing.get(&index).copied().unwrap_or_default(),
                 authored_cover,
             });
+        }
+        let mut base64_bytes = 0;
+        if !previews.is_empty() {
+            let pictures = self
+                .thumbnails
+                .ready_batch(
+                    &reader,
+                    &self.scenes,
+                    previews,
+                    ThumbnailSize::Small,
+                    MOST_PAGE_BYTES,
+                )
+                .await;
+            for (scene, picture) in scenes.iter_mut().zip(pictures) {
+                if picture.status == ThumbnailStatus::Ready {
+                    base64_bytes += picture.data.as_ref().map_or(0, String::len);
+                    scene.picture = Some(StageThumbnail {
+                        media_type: picture.media_type,
+                        data: picture.data,
+                    });
+                }
+            }
         }
         let (initial_ready, initial_bytes, initial_ms) = self
             .thumbnails
@@ -430,7 +413,9 @@ impl UsdMcp {
             scenes = scenes.len(),
             page_catalogs = repos_indexing.len(),
             indexing,
-            base64_bytes = MOST_PAGE_BYTES - left,
+            discovery_ms,
+            selection_ms,
+            base64_bytes,
             initial_previews = initial,
             initial_ready,
             initial_bytes,
@@ -632,7 +617,7 @@ impl DomainServer for UsdMcp {
 
 #[cfg(test)]
 mod tests {
-    use super::{browser_rows, initial_preview_count, page_indexing};
+    use super::{initial_preview_count, page_indexing, scene_rows};
     use crate::{
         contract::{BranchName, ListScenesRequest},
         scenes::{CatalogEntry, CatalogPage, Found},
@@ -723,12 +708,37 @@ mod tests {
     }
 
     #[test]
+    fn pictures_do_not_change_which_scenes_are_listed() {
+        let mut page = provisional(&["first.usda", "first/root.usda", "other.usda"]);
+        std::sync::Arc::get_mut(&mut page.items).unwrap()[1].layer = true;
+        let projections = [page];
+        for metadata_only in [false, true] {
+            for include_layers in [false, true] {
+                let request = ListScenesRequest {
+                    metadata_only,
+                    include_layers,
+                    search: Some("FIRST".into()),
+                    ..Default::default()
+                };
+                let rows = scene_rows(&projections, &request);
+                assert_eq!(rows.len(), if include_layers { 2 } else { 1 });
+                assert_eq!(rows[0].1.path, "first.usda");
+                assert!(!rows[0].2);
+                if include_layers {
+                    assert_eq!(rows[1].1.path, "first/root.usda");
+                    assert!(rows[1].2);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_repositories_on_the_requested_page_start_catalog_work() {
         let projections = vec![
-            Some(provisional(&["a.usda", "b.usda"])),
-            Some(provisional(&["secondary.usda"])),
+            provisional(&["a.usda", "b.usda"]),
+            provisional(&["secondary.usda"]),
         ];
-        let all = browser_rows(&projections, None, false, |_| true);
+        let all = scene_rows(&projections, &ListScenesRequest::default());
         let mut scheduled = Vec::new();
         let indexing = page_indexing(&all[..2], |repo| {
             scheduled.push(repo);
@@ -742,9 +752,13 @@ mod tests {
             true
         });
         assert_eq!(following.get(&1), Some(&true));
-        let search = browser_rows(&projections, None, false, |value| {
-            value.starts_with("secondary")
-        });
+        let search = scene_rows(
+            &projections,
+            &ListScenesRequest {
+                search: Some("secondary".into()),
+                ..Default::default()
+            },
+        );
         let indexing = page_indexing(&search, |repo| {
             scheduled.push(repo);
             true
