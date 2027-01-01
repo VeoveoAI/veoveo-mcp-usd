@@ -249,6 +249,14 @@ mode, clear unverified results immediately and check recovery without a
 reload. Neither a previous page nor native repository access may supply
 the missing publication.
 
+The scene and its composed picture have separate access checks. An
+unchanged result from `list_scenes` can have a newly restricted dependency.
+The gallery rechecks visible pictures through `thumbnails` and the open
+picture through `preview_thumbnail`. Check a contributor refusal while
+the same scene remains listed, including reopening its saved address.
+The scene stays navigable and the old picture disappears. A fresh
+successful read restores it without changing the selection.
+
 `ui://usd/scenes` requests `metadata_only` so names need no drawing.
 The first unfiltered page requests up to eight `ready_previews`. The listing
 uses the caller's exact read of each selected revision and the same exact
