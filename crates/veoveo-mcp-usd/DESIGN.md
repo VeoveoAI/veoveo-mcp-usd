@@ -243,6 +243,11 @@ The gallery requests a minute recheck of a settled visible listing through
 coverage. Verify that an idle withdrawal clears the removed cards and
 an unauthorized preview, that an unchanged listing preserves navigation,
 and that returning collections appear through the same filtered request.
+After a failed read the visible gallery retries the first page through
+`list_scenes` at its normal minute interval. Retain the search and layer
+mode, clear unverified results immediately and check recovery without a
+reload. Neither a previous page nor native repository access may supply
+the missing publication.
 
 `ui://usd/scenes` requests `metadata_only` so names need no drawing.
 The first unfiltered page requests up to eight `ready_previews`. The listing

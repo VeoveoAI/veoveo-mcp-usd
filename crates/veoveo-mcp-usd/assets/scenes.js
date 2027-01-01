@@ -46,6 +46,7 @@ veoveoGallery((ui) => {
     placeholder: "Search scenes",
     remoteSearch: true,
     refresh: true,
+    recheckAfter: 60000,
     modes: [{ value: "scenes", label: "Scenes" }, { value: "layers", label: "All USD layers" }],
     list: async ({ search, cursor, mode }) => {
       const asked = { metadata_only: true };
@@ -63,7 +64,7 @@ veoveoGallery((ui) => {
           ? [{ ...scene.picture, key: items[index].key }] : []),
         nextCursor,
         notice: incomplete ? "Some collections are unavailable. Showing the scenes that could be verified." : "",
-        recheckAfter: indexing ? 2500 : incomplete ? 10000 : 60000,
+        recheckAfter: indexing ? 2500 : incomplete ? 10000 : undefined,
         empty: search ? "No scenes match this search." : "No published scenes are available.",
       };
     },
